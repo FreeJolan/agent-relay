@@ -59,5 +59,11 @@ export function availableUpdate(manifest: ReleaseManifest, platform: UpdatePlatf
   return manifest;
 }
 
+/** The next byte range to fetch (inclusive), or null when `done` bytes complete the file. */
+export function nextRange(done: number, total: number, chunk: number): { start: number; end: number } | null {
+  if (done >= total) return null;
+  return { start: done, end: Math.min(done + chunk, total) - 1 };
+}
+
 /** How long to wait between automatic checks. */
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
