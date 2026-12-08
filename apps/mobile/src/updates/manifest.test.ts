@@ -27,7 +27,9 @@ describe('release manifest', () => {
     expect(availableUpdate(manifest, 'android', '0.6.0')).toBe(manifest);
     expect(availableUpdate(manifest, 'android', '0.7.0')).toBeNull();
     expect(availableUpdate({ version: '0.7.0' }, 'android', '0.6.0')).toBeNull();
-    expect(availableUpdate({ version: '0.7.0' }, 'ios', '0.6.0')).toEqual({ version: '0.7.0' });
+    expect(availableUpdate({ version: '0.7.0', android: apk }, 'ios', '0.6.0')).toBeNull();
+    const ios = { version: '0.7.0', ios: { url: 'https://testflight.apple.com/join/x' } };
+    expect(availableUpdate(ios, 'ios', '0.6.0')).toBe(ios);
   });
 
   it('splits a download into ranges and resumes from what is there', () => {
