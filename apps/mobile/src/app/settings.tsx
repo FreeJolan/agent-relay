@@ -43,7 +43,8 @@ export default function SettingsScreen() {
 
   const confirmUnpair = () => {
     const run = () => {
-      void unpair().then(() => router.replace('/pair'));
+      // The root layout then moves to the pairing screen.
+      void unpair();
     };
     if (Platform.OS === 'web') {
       run();
