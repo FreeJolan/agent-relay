@@ -3,6 +3,7 @@ import type { en } from './en';
 /** Chinese UI text. Missing keys fall back to English; Chinese needs no `_one` forms. */
 export const zh: Partial<Record<keyof typeof en, string>> = {
   // Shared
+  'meta.dateLocale': 'zh-CN',
   'common.cancel': '取消',
   'common.retry': '重试',
 
@@ -101,7 +102,7 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'settings.pairedAt': '配对时间',
   'settings.appVersion': 'App 版本',
   'settings.encryption': '加密',
-  'settings.encryptionValue': 'X25519 + XChaCha20-Poly1305，端到端',
+  'settings.encryptionValue': '端到端（XChaCha20-Poly1305）',
   'settings.pairAgain': '重新配对',
   'settings.unpair': '解除配对',
   'settings.unpair.title': '解除配对？',

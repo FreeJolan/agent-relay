@@ -4,6 +4,8 @@
  */
 export const en = {
   // Shared
+  /** BCP 47 tag for dates and numbers. */
+  'meta.dateLocale': 'en-US',
   'common.cancel': 'Cancel',
   'common.retry': 'Retry',
 
@@ -107,7 +109,7 @@ export const en = {
   'settings.pairedAt': 'Paired on',
   'settings.appVersion': 'App version',
   'settings.encryption': 'Encryption',
-  'settings.encryptionValue': 'X25519 + XChaCha20-Poly1305, end-to-end',
+  'settings.encryptionValue': 'End-to-end (XChaCha20-Poly1305)',
   'settings.pairAgain': 'Pair again',
   'settings.unpair': 'Unpair',
   'settings.unpair.title': 'Unpair?',
