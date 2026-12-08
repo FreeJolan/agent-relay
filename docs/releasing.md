@@ -38,6 +38,8 @@ If something fails after the GitHub release exists, fix it and run **Deploy rela
 | How the app learns about a release | Checks `dl/latest.json` on launch and every 6 hours, or when asked | The same check; TestFlight also notifies testers |
 | How it is installed | The app downloads the APK, checks its SHA-256 and opens Android's installer; Android refuses an APK signed with a different key | Opens TestFlight |
 
+Some Android vendors add their own checks before installing an app from outside their store (Huawei, for example, asks for the phone's account password); the app hands the APK to the system installer and the rest is up to the phone.
+
 The relay itself deploys with each release, so a relay change ships with the app version that needs it. Keep the relay compatible with the previous app version: phones update at their own pace.
 
 ## Secrets and variables

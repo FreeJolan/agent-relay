@@ -1,16 +1,27 @@
-import { router, Stack } from 'expo-router';
+import { router, Stack, useSegments } from 'expo-router';
+import { useEffect } from 'react';
 import { Platform, Pressable, Text } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { I18nProvider, useT } from '../i18n';
-import { RelayProvider } from '../relay/RelayProvider';
+import { RelayProvider, useRelay } from '../relay/RelayProvider';
 import { UpdateProvider } from '../updates/UpdateProvider';
 import { useTheme } from '../theme';
 
 function AppStack() {
   const t = useTheme();
   const tr = useT();
+  // Once the phone is no longer paired (unpaired here, or revoked on the Mac), leave whatever screen
+  // is open for the pairing screen, which explains what happened. The session list redirects itself.
+  const { loaded, machine } = useRelay();
+  const segments: string[] = useSegments();
+  const elsewhere = segments.length > 0 && segments[0] !== 'pair';
+  useEffect(() => {
+    if (!loaded || machine || !elsewhere) return;
+    if (router.canDismiss()) router.dismissAll();
+    router.replace('/pair');
+  }, [loaded, machine, elsewhere]);
   // iOS sheets have no back button; Android has the system one.
   const cancel =
     Platform.OS === 'ios'
