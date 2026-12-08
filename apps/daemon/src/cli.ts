@@ -23,7 +23,7 @@ import QRCode from 'qrcode';
 import { configPath, initConfig, loadConfig } from './config';
 import { createPairing, DeviceStore, loadOrCreateIdentity, PAIRING_TTL_MS, revokeDevice } from './devices';
 import { formatReport, renderReport, runDoctor } from './doctor';
-import { cliLocale } from './i18n';
+import { cliLocale, m, render, type Text } from './i18n';
 import * as integrations from './integrations';
 import * as launchd from './launchd';
 import { RelayService } from './service';
@@ -55,12 +55,18 @@ function row(s: Session): string {
   return `${s.status.padEnd(14)} ${ago(s.lastActivityAt).padStart(4)}  ${s.id}\n${''.padEnd(20)}${s.title}${where}`;
 }
 
+/** CLI output follows the terminal's language (AGENT_RELAY_LANG, LC_ALL, LC_MESSAGES, LANG). */
+const LOCALE = cliLocale();
+function say(text: Text, out: (line: string) => void = console.log): void {
+  out(render(LOCALE, text));
+}
+
 switch (command) {
   case 'init': {
     const envFile = values['env-file'];
     if (!envFile) throw new Error('usage: init --env-file <path> [--relay-url wss://<relay domain>/api/ws]');
     const { path, config, created } = initConfig(envFile, values['relay-url']);
-    console.log(`${created ? 'Created' : 'Updated'} ${path} (machineId ${config.machineId}, name ${config.machineName}, relay ${config.relayUrl})`);
+    say(m(created ? 'cli.initDone' : 'cli.initUpdated', { path, machineId: config.machineId, name: config.machineName, relay: config.relayUrl ?? '—' }));
     break;
   }
   case 'pair': {
@@ -72,41 +78,42 @@ switch (command) {
       console.log(JSON.stringify({ link, deviceId: offer.deviceId, expiresAt: offer.exp }));
     } else {
       console.log(await QRCode.toString(link, { type: 'terminal', small: true, errorCorrectionLevel: 'L' }));
-      console.log('Scan with the Agent Relay app (valid 10 minutes, one phone). Or paste this code into the app:\n');
+      say(m('cli.pairScan'));
+      console.log('');
       console.log(link + '\n');
     }
     if (values.png) {
       await QRCode.toFile(values.png, link, { errorCorrectionLevel: 'L', margin: 2, width: 512 });
-      console.error(`QR image: ${values.png}`);
+      say(m('cli.pairPng', { path: values.png }), console.error);
     }
     if (!launchd.status().running) {
-      console.error('Note: the daemon must be running to finish pairing (`agent-relay run` or `agent-relay install`).');
+      say(m('cli.pairDaemonDown'), console.error);
     }
     const store = new DeviceStore();
     const deadline = Date.now() + PAIRING_TTL_MS;
     while (Date.now() < deadline) {
       const device = store.get(offer.deviceId);
       if (device) {
-        console.error(`Paired with "${device.name}" (${device.deviceId}).`);
+        say(m('cli.paired', { name: device.name, deviceId: device.deviceId }), console.error);
         process.exit(0);
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
     }
-    console.error('Pairing code expired.');
+    say(m('cli.pairExpired'), console.error);
     process.exit(1);
     break;
   }
   case 'devices': {
     const devices = new DeviceStore().all();
     if (values.json) console.log(JSON.stringify(devices, null, 2));
-    else if (devices.length === 0) console.log('No paired phones.');
-    else for (const d of devices) console.log(`${d.deviceId}  ${d.name}  paired ${new Date(d.pairedAt).toLocaleString()}`);
+    else if (devices.length === 0) say(m('cli.noDevices'));
+    else for (const d of devices) say(m('cli.device', { deviceId: d.deviceId, name: d.name, date: new Date(d.pairedAt).toLocaleString(LOCALE === 'zh' ? 'zh-CN' : 'en-US') }));
     break;
   }
   case 'revoke': {
     if (!arg) throw new Error('usage: revoke <deviceId>');
     const removed = await revokeDevice(new Upstash(loadConfig().upstash), new DeviceStore(), arg);
-    console.log(removed ? `Revoked ${arg}` : `No such device: ${arg}`);
+    say(m(removed ? 'cli.revoked' : 'cli.noSuchDevice', { deviceId: arg }));
     break;
   }
   case 'run': {
@@ -123,17 +130,18 @@ switch (command) {
   case 'install': {
     loadConfig(); // fail early without credentials
     const { plistPath, logPath } = launchd.install();
-    console.log(`Installed and started ${launchd.LABEL}\n  plist: ${plistPath}\n  log:   ${logPath}`);
+    say(m('cli.installed', { label: launchd.LABEL }));
+    console.log(`  plist: ${plistPath}\n  log:   ${logPath}`);
     break;
   }
   case 'uninstall':
-    console.log(launchd.uninstall() ? `Stopped and removed ${launchd.LABEL}` : 'Not installed');
+    say(launchd.uninstall() ? m('cli.uninstalled', { label: launchd.LABEL }) : m('cli.notInstalled'));
     break;
   case 'hooks': {
-    if (arg === 'install') for (const line of integrations.install()) console.log(`✓ ${line}`);
+    if (arg === 'install') for (const line of integrations.install()) console.log(`✓ ${render(LOCALE, line)}`);
     else if (arg === 'uninstall') {
       const done = integrations.uninstall();
-      console.log(done.length ? done.map((l) => `✓ ${l}`).join('\n') : 'Nothing installed');
+      console.log(done.length ? done.map((l) => `✓ ${render(LOCALE, l)}`).join('\n') : render(LOCALE, m('cli.nothingInstalled')));
     } else console.log(JSON.stringify(integrations.status(), null, 2));
     break;
   }
@@ -150,8 +158,8 @@ switch (command) {
   }
   case 'doctor': {
     const report = await runDoctor({ mode: 'cli' });
-    if (values.json) console.log(JSON.stringify(renderReport(cliLocale(), report), null, 2));
-    else console.log(formatReport(report, cliLocale()));
+    if (values.json) console.log(JSON.stringify(renderReport(LOCALE, report), null, 2));
+    else console.log(formatReport(report, LOCALE));
     if (report.checks.some((c) => c.level === 'fail')) process.exitCode = 1;
     break;
   }

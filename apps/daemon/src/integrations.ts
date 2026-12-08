@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from './config';
+import { m, type Text } from './i18n';
 
 const bridgeSrc = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'bridge');
 const binDir = join(homeDir, 'bin');
@@ -159,15 +160,15 @@ export function sidecarState(): { port: number; token: string; pid?: number } | 
   }
 }
 
-export function install(node = process.execPath): string[] {
-  const done: string[] = [];
+export function install(node = process.execPath): Text[] {
+  const done: Text[] = [];
 
   mkdirSync(binDir, { recursive: true, mode: 0o700 });
   for (const file of ['claude-hook.mjs', 'antigravity-hook.mjs']) {
     copyFileSync(join(bridgeSrc, file), join(binDir, file));
     chmodSync(join(binDir, file), 0o644);
   }
-  done.push(`bridges -> ${binDir}`);
+  done.push(m('hooks.bridges', { path: binDir }));
 
   if (existsSync(dirname(claudeSettings))) {
     const changed = edit(claudeSettings, (json) => {
@@ -180,7 +181,7 @@ export function install(node = process.execPath): string[] {
       else list.push(wanted);
       return true;
     });
-    done.push(`Claude Code PermissionRequest hook ${changed ? 'added' : 'already present'} (${claudeSettings})`);
+    done.push(m(changed ? 'hooks.claudeAdded' : 'hooks.claudePresent', { path: claudeSettings }));
   }
 
   if (existsSync(geminiConfig)) {
@@ -191,7 +192,7 @@ export function install(node = process.execPath): string[] {
       json[AG_GROUP] = wanted;
       return true;
     });
-    done.push(`Antigravity ask_question hook ${changed ? 'added' : 'already present'} (${agHooks})`);
+    done.push(m(changed ? 'hooks.agAdded' : 'hooks.agPresent', { path: agHooks }));
 
     mkdirSync(sidecarDir, { recursive: true });
     copyFileSync(join(bridgeSrc, 'antigravity-sidecar.mjs'), join(sidecarDir, 'bridge.mjs'));
@@ -215,13 +216,13 @@ export function install(node = process.execPath): string[] {
       sidecars[SIDECAR_ID] = { enabled: true };
       return true;
     });
-    done.push(`Antigravity sidecar ${enabled ? 'enabled' : 'already enabled'} (${sidecarDir})`);
+    done.push(m(enabled ? 'hooks.sidecarEnabled' : 'hooks.sidecarPresent', { path: sidecarDir }));
   }
   return done;
 }
 
-export function uninstall(): string[] {
-  const done: string[] = [];
+export function uninstall(): Text[] {
+  const done: Text[] = [];
   if (existsSync(claudeSettings)) {
     const changed = edit(claudeSettings, (json) => {
       const hooks = json.hooks as Record<string, ClaudeHookEntry[]> | undefined;
@@ -231,7 +232,7 @@ export function uninstall(): string[] {
       if (hooks.PermissionRequest.length === 0) delete hooks.PermissionRequest;
       return true;
     });
-    if (changed) done.push('Claude Code hook removed');
+    if (changed) done.push(m('hooks.claudeRemoved'));
   }
   if (existsSync(agHooks)) {
     const original = readFileSync(agHooks, 'utf8');
@@ -245,7 +246,7 @@ export function uninstall(): string[] {
       } else {
         writeJson(agHooks, json, original);
       }
-      done.push('Antigravity hook removed');
+      done.push(m('hooks.agRemoved'));
     }
   }
   if (existsSync(agConfig)) {
@@ -255,11 +256,11 @@ export function uninstall(): string[] {
       delete sidecars[SIDECAR_ID];
       return true;
     });
-    if (changed) done.push('Antigravity sidecar disabled');
+    if (changed) done.push(m('hooks.sidecarDisabled'));
   }
   if (existsSync(sidecarDir)) {
     rmSync(sidecarDir, { recursive: true, force: true });
-    done.push('Antigravity sidecar files removed');
+    done.push(m('hooks.sidecarFilesRemoved'));
   }
   rmSync(join(homedir(), '.gemini', 'antigravity', 'sidecar_data', SIDECAR_ID), { recursive: true, force: true });
   return done;
