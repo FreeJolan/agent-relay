@@ -201,6 +201,7 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'session.readOnly.codex': 'Codex 桌面版的会话在手机上只能查看',
   'session.readOnly.terminal': 'Orca 终端里的 agent 不能从手机发消息，只能查看',
   'session.readOnly.other': '这个会话不能从手机发消息',
+  'session.notListed': '电脑的会话列表里还没有这个会话，出现后会显示在这里',
 
   // History
   'history.noContent': '(无内容)',

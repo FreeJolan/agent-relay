@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { KeyboardAvoidingView, KeyboardController } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { artifactRelativePath } from '../../artifact-path';
 import { Composer } from '../../components/Composer';
+import { MarkdownLinkContext } from '../../components/Markdown';
 import { HistoryRow, toItems, type HistoryItem } from '../../components/HistoryItems';
 import { PendingCard } from '../../components/PendingCard';
 import { StatusPill } from '../../components/SessionRow';
@@ -21,6 +23,17 @@ export default function SessionScreen() {
   const history = useHistory(id);
   const now = useNow(15_000);
   const listRef = useRef<FlatList<HistoryItem>>(null);
+  // Antigravity replies link the documents they wrote by absolute path; open those that are this
+  // conversation's artifacts.
+  const openLink = useCallback(
+    (href: string) => {
+      const conversationId = id?.startsWith('antigravity:') ? id.slice('antigravity:'.length) : undefined;
+      if (!conversationId || !/^(file:\/\/)?\//i.test(href)) return undefined;
+      const rel = artifactRelativePath(href, conversationId, '');
+      return rel ? () => router.push({ pathname: '/file', params: { id, path: rel } }) : undefined;
+    },
+    [id],
+  );
   const insets = useSafeAreaInsets();
   // Native stack header: status bar + navigation bar (44 pt iOS, 56 dp Android).
   const headerHeight = insets.top + (Platform.OS === 'ios' ? 44 : 56);
@@ -112,35 +125,37 @@ export default function SessionScreen() {
         </View>
       ) : (
         <View style={{ flex: 1 }}>
-          <FlatList
-            ref={listRef}
-            inverted
-            data={items}
-            keyExtractor={(item) => item.key}
-            renderItem={({ item }) => <HistoryRow item={item} />}
-            onScroll={onScroll}
-            scrollEventThrottle={100}
-            contentContainerStyle={{ paddingVertical: 12 }}
-            onEndReached={onEndReached}
-            onEndReachedThreshold={0.4}
-            ListFooterComponent={
-              history.hasMore ? (
-                <View style={styles.older}>
-                  {loadingOlder ? (
-                    <ActivityIndicator />
-                  ) : (
-                    <Text style={[styles.hint, { color: t.accent }]} onPress={onEndReached}>
-                      {tr('session.loadOlder')}
-                    </Text>
-                  )}
-                </View>
-              ) : (
-                <Text style={[styles.hint, { color: t.faint }]}>
-                  {history.stable ? tr('session.start') : tr('session.showingRecent', { count: history.events.length })}
-                </Text>
-              )
-            }
-          />
+          <MarkdownLinkContext.Provider value={openLink}>
+            <FlatList
+              ref={listRef}
+              inverted
+              data={items}
+              keyExtractor={(item) => item.key}
+              renderItem={({ item }) => <HistoryRow item={item} />}
+              onScroll={onScroll}
+              scrollEventThrottle={100}
+              contentContainerStyle={{ paddingVertical: 12 }}
+              onEndReached={onEndReached}
+              onEndReachedThreshold={0.4}
+              ListFooterComponent={
+                history.hasMore ? (
+                  <View style={styles.older}>
+                    {loadingOlder ? (
+                      <ActivityIndicator />
+                    ) : (
+                      <Text style={[styles.hint, { color: t.accent }]} onPress={onEndReached}>
+                        {tr('session.loadOlder')}
+                      </Text>
+                    )}
+                  </View>
+                ) : (
+                  <Text style={[styles.hint, { color: t.faint }]}>
+                    {history.stable ? tr('session.start') : tr('session.showingRecent', { count: history.events.length })}
+                  </Text>
+                )
+              }
+            />
+          </MarkdownLinkContext.Provider>
           {newCount > 0 ? (
             <Pressable onPress={jumpToNewest} accessibilityRole="button" style={[styles.newPill, { backgroundColor: t.accent }]}>
               <Text style={styles.newText}>{tr('session.newMessages', { count: newCount })}</Text>
@@ -159,11 +174,13 @@ export default function SessionScreen() {
       ) : (
         <View style={[styles.composer, { borderColor: t.line, backgroundColor: t.card, paddingBottom: 10 + insets.bottom }]}>
           <Text style={{ color: t.faint, fontSize: 13 }}>
-            {session?.source === 'codex'
-              ? tr('session.readOnly.codex')
-              : session?.surface === 'terminal'
-                ? tr('session.readOnly.terminal')
-                : tr('session.readOnly.other')}
+            {!session
+              ? tr('session.notListed')
+              : session.source === 'codex'
+                ? tr('session.readOnly.codex')
+                : session.surface === 'terminal'
+                  ? tr('session.readOnly.terminal')
+                  : tr('session.readOnly.other')}
           </Text>
         </View>
       )}

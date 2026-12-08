@@ -349,6 +349,8 @@ export class RelayService {
     dropPendingPairing(deviceId);
     this.log('device_paired', { deviceId, name });
     this.sendPlain(deviceId, { type: 'pair_result', ok: true, machineName: this.config.machineName });
+    // The last self-check may still say no phone is paired; the new phone should not see that.
+    void this.checkHealth(true).catch(() => {});
   }
 
   private async handle(deviceId: string, phone: PhoneState, request: PhoneRequest): Promise<void> {

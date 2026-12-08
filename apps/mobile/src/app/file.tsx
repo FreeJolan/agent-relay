@@ -2,7 +2,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, FlatList, Image, Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { artifactRelativePath } from '../artifact-path';
-import { Markdown, MarkdownImageContext } from '../components/Markdown';
+import { Markdown, MarkdownImageContext, MarkdownLinkContext } from '../components/Markdown';
 import { useT } from '../i18n';
 import { useRelay } from '../relay/RelayProvider';
 import { useTheme } from '../theme';
@@ -59,12 +59,19 @@ export default function FileScreen() {
       if (rel) router.push({ pathname: '/file', params: { id, path: rel } });
       else Alert.alert(tr('file.imageUnavailable.title'), tr('file.imageUnavailable.message'));
     };
+    // Links between a conversation's documents (walkthrough.md → task.md) open in place.
+    const openLink = (href: string) => {
+      const rel = conversationId ? artifactRelativePath(href, conversationId, path) : undefined;
+      return rel ? () => router.push({ pathname: '/file', params: { id, path: rel } }) : undefined;
+    };
     return (
       <ScrollView contentContainerStyle={{ padding: 16 }}>
         {header}
         {truncatedNote}
         <MarkdownImageContext.Provider value={conversationId ? openImage : null}>
-          <Markdown text={file.text} />
+          <MarkdownLinkContext.Provider value={conversationId ? openLink : null}>
+            <Markdown text={file.text} />
+          </MarkdownLinkContext.Provider>
         </MarkdownImageContext.Provider>
       </ScrollView>
     );

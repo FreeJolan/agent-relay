@@ -1,13 +1,15 @@
 /**
  * Antigravity adapter: desktop conversations, read from local data only.
  *
- * - Session list: `~/.gemini/antigravity/conversation_summaries.db` (SQLite),
- *   opened read-only and immutable so we never take a lock Antigravity waits on.
+ * - Session list: `~/.gemini/antigravity/conversation_summaries.db` (SQLite), opened read-only.
+ *   While Antigravity has it open in WAL mode, recent rows live only in the `-wal` file, so it is
+ *   read as a normal reader (WAL readers never block the writer); otherwise immutable, so a read
+ *   never takes a lock Antigravity would wait on.
  * - History: `brain/<id>/.system_generated/logs/transcript.jsonl`, one step per line,
  *   written live while a turn runs.
  */
 import { open, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -194,6 +196,20 @@ export function parseSteps(lines: string[]): TranscriptStep[] {
   return steps;
 }
 
+/**
+ * How to open the summaries database. `immutable=1` makes SQLite skip the `-wal` file, which hides
+ * conversations Antigravity has not checkpointed yet (a new conversation can stay there for hours).
+ */
+export function summaryDbUri(dbPath: string): string {
+  let walSize = 0;
+  try {
+    walSize = statSync(`${dbPath}-wal`).size;
+  } catch {
+    // no WAL file
+  }
+  return walSize > 0 ? `file:${dbPath}?mode=ro` : `file:${dbPath}?mode=ro&immutable=1`;
+}
+
 export class AntigravityAdapter implements Adapter {
   readonly source = 'antigravity' as const;
   private readonly summaryCache = new Map<string, { mtimeMs: number; summary: string | undefined }>();
@@ -226,7 +242,7 @@ export class AntigravityAdapter implements Adapter {
   }
 
   async listSessions(): Promise<Session[]> {
-    const db = new DatabaseSync(`file:${this.dbPath}?mode=ro&immutable=1`, { readOnly: true });
+    const db = new DatabaseSync(summaryDbUri(this.dbPath), { readOnly: true });
     let rows: SummaryRow[];
     try {
       rows = db

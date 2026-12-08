@@ -12,10 +12,17 @@ import { useTheme, type Theme } from '../theme';
 /** Screens that can show an image reference (artifact documents) provide a handler; others show a label. */
 export const MarkdownImageContext = createContext<((src: string) => void) | null>(null);
 
+/**
+ * Screens that can open a linked file on the Mac (an Antigravity artifact) provide this: it returns
+ * how to open `href`, or undefined when the phone can't. Other links to files show their label.
+ */
+export const MarkdownLinkContext = createContext<((href: string) => (() => void) | undefined) | null>(null);
+
 const INLINE = /(\*\*[^*]+\*\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)\s]+\))/g;
 
 function Inline({ text, t, style }: { text: string; t: Theme; style?: object }) {
   const onImage = useContext(MarkdownImageContext);
+  const openerFor = useContext(MarkdownLinkContext);
   const tr = useT();
   const parts = text.split(INLINE).filter((p) => p !== '');
   const nodes: ReactNode[] = parts.map((part, i) => {
@@ -50,6 +57,22 @@ function Inline({ text, t, style }: { text: string; t: Theme; style?: object }) 
     if (link && /^https?:\/\//.test(link[2]!)) {
       return (
         <Text key={i} style={{ color: t.accent }} onPress={() => void Linking.openURL(link[2]!)}>
+          {link[1]}
+        </Text>
+      );
+    }
+    const opener = link ? openerFor?.(link[2]!) : undefined;
+    if (link && opener) {
+      return (
+        <Text key={i} style={{ color: t.accent }} onPress={opener}>
+          {link[1]}
+        </Text>
+      );
+    }
+    if (link) {
+      // Another file on the Mac (file://, a relative path): name it; the phone can't open it.
+      return (
+        <Text key={i} style={[styles.inlineCode, { backgroundColor: t.code, color: t.text }]}>
           {link[1]}
         </Text>
       );
