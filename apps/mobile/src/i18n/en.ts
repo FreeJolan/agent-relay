@@ -210,6 +210,7 @@ export const en = {
   'session.readOnly.codex': 'Codex desktop sessions are view-only on the phone',
   'session.readOnly.terminal': "Agents in an Orca terminal can't get messages from the phone; view only",
   'session.readOnly.other': "This session can't get messages from the phone",
+  'session.notListed': "This session isn't in the Mac's list yet; it shows up here once it is",
 
   // History
   'history.noContent': '(no content)',

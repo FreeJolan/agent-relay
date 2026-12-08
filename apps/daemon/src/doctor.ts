@@ -465,7 +465,13 @@ async function antigravityChecks(options: DoctorOptions): Promise<HealthCheckSpe
     } else if (nodes.antigravityHook && !existsSync(nodes.antigravityHook)) {
       out.push(check('hook', m('check.answerQuestions'), 'warn', m('detail.agHookNodeMissing', { path: nodes.antigravityHook }), FIX_HOOKS));
     } else {
-      out.push(check('hook', m('check.answerQuestions'), 'ok', m('detail.agHookOk')));
+      let always = false;
+      try {
+        always = loadConfig().antigravityHold === 'always';
+      } catch {
+        // no config yet: the default applies
+      }
+      out.push(check('hook', m('check.answerQuestions'), 'ok', m(always ? 'detail.agHookAlways' : 'detail.agHookOk')));
     }
     out.push(await sidecarCheck(status, nodes.sidecar, running));
   }

@@ -159,11 +159,13 @@ export default function SessionScreen() {
       ) : (
         <View style={[styles.composer, { borderColor: t.line, backgroundColor: t.card, paddingBottom: 10 + insets.bottom }]}>
           <Text style={{ color: t.faint, fontSize: 13 }}>
-            {session?.source === 'codex'
-              ? tr('session.readOnly.codex')
-              : session?.surface === 'terminal'
-                ? tr('session.readOnly.terminal')
-                : tr('session.readOnly.other')}
+            {!session
+              ? tr('session.notListed')
+              : session.source === 'codex'
+                ? tr('session.readOnly.codex')
+                : session.surface === 'terminal'
+                  ? tr('session.readOnly.terminal')
+                  : tr('session.readOnly.other')}
           </Text>
         </View>
       )}
