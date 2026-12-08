@@ -47,7 +47,10 @@ export function parseBlocks(source: string): Block[] {
     if (item) {
       flush();
       const ordered = /\d/.test(item[2]!);
-      const entry = { text: item[3]!, depth: Math.min(Math.floor(item[1]!.length / 2), 3), marker: ordered ? item[2]! : '•' };
+      // Task lists ("- [ ] todo", "- [x] done") show a box instead of the bullet.
+      const task = ordered ? null : /^\[([ xX])\]\s+(.*)$/.exec(item[3]!);
+      const marker = task ? (task[1] === ' ' ? '☐' : '☑') : ordered ? item[2]! : '•';
+      const entry = { text: task ? task[2]! : item[3]!, depth: Math.min(Math.floor(item[1]!.length / 2), 3), marker };
       const last = blocks[blocks.length - 1];
       if (last?.kind === 'list' && last.ordered === ordered) last.items.push(entry);
       else blocks.push({ kind: 'list', ordered, items: [entry] });

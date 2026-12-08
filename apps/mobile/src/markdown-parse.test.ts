@@ -45,4 +45,18 @@ describe('plainPreview', () => {
     expect(plainPreview('![](/x/cat.jpg) done', en)).toBe('[Image] done');
     expect(plainPreview('![猫耳](/x/cat.jpg) 好了', translatorFor('zh'))).toBe('[图片：猫耳] 好了');
   });
+
+  it('shows task list items with a box', () => {
+    expect(parseBlocks('- [ ] todo\n- [x] done\n- plain')).toEqual([
+      {
+        kind: 'list',
+        ordered: false,
+        items: [
+          { text: 'todo', depth: 0, marker: '☐' },
+          { text: 'done', depth: 0, marker: '☑' },
+          { text: 'plain', depth: 0, marker: '•' },
+        ],
+      },
+    ]);
+  });
 });
