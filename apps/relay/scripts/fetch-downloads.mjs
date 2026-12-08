@@ -24,7 +24,10 @@ if (response.status === 404) {
   rmSync(DL, { recursive: true, force: true });
   process.exit(0);
 }
-if (!response.ok) throw new Error(`GitHub API: HTTP ${response.status} for ${repo}`);
+if (!response.ok) {
+  const hint = response.status === 403 || response.status === 429 ? ' (rate limited? set GITHUB_TOKEN or sign in with gh)' : '';
+  throw new Error(`GitHub API: HTTP ${response.status} for ${repo}${hint}`);
+}
 const release = await response.json();
 const version = release.tag_name.replace(/^v/, '');
 const asset = release.assets.find((a) => /^agent-relay-.*\.apk$/.test(a.name));

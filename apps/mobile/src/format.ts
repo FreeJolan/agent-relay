@@ -13,7 +13,7 @@ export function relativeTime(ms: number, t: T, now = Date.now()): string {
   if (hours < 24) return t('time.hoursAgo', { count: hours });
   const days = Math.round(hours / 24);
   if (days < 30) return t('time.daysAgo', { count: days });
-  return new Date(ms).toLocaleDateString();
+  return new Date(ms).toLocaleDateString(t('meta.dateLocale'));
 }
 
 const STATUS_KEY: Record<SessionStatus, MessageKey> = {

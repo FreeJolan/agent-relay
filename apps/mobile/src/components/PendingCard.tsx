@@ -3,6 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useT } from '../i18n';
+import { Markdown } from './Markdown';
 import { useRelay } from '../relay/RelayProvider';
 import { useTheme, type Theme } from '../theme';
 
@@ -135,9 +136,13 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
     <View style={[styles.card, { backgroundColor: t.warnSoft, borderColor: t.warn }]}>
       <Text style={[styles.kicker, { color: t.warn }]}>{title}</Text>
       <ScrollView style={[styles.bodyBox, { backgroundColor: t.card, borderColor: t.line }]} nestedScrollEnabled>
-        <Text selectable style={[pending.kind === 'plan' ? styles.planText : styles.mono, { color: t.text }]}>
-          {body}
-        </Text>
+        {pending.kind === 'plan' ? (
+          <Markdown text={body} />
+        ) : (
+          <Text selectable style={[styles.mono, { color: t.text }]}>
+            {body}
+          </Text>
+        )}
       </ScrollView>
       {rejecting ? (
         <TextInput
@@ -189,7 +194,6 @@ const styles = StyleSheet.create({
   optionDesc: { fontSize: 12, marginTop: 2, lineHeight: 17 },
   input: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10, fontSize: 15 },
   bodyBox: { maxHeight: 260, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10 },
-  planText: { fontSize: 14, lineHeight: 21 },
   mono: { fontSize: 13, lineHeight: 19, fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }) },
   error: { fontSize: 13 },
   row: { flexDirection: 'row', gap: 10 },

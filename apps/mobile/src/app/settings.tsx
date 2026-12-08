@@ -84,7 +84,7 @@ export default function SettingsScreen() {
       <Text style={[styles.section, { color: t.muted }]}>{tr('settings.section.phone')}</Text>
       <View style={[styles.card, { backgroundColor: t.card, borderColor: t.line }]}>
         <Row label={tr('settings.deviceId')} value={machine?.deviceId ?? '—'} />
-        <Row label={tr('settings.pairedAt')} value={machine ? new Date(machine.pairedAt).toLocaleString() : '—'} />
+        <Row label={tr('settings.pairedAt')} value={machine ? new Date(machine.pairedAt).toLocaleString(tr('meta.dateLocale')) : '—'} />
         <Row label={tr('settings.appVersion')} value={Constants.expoConfig?.version ?? '—'} />
         <Row label={tr('settings.encryption')} value={tr('settings.encryptionValue')} />
       </View>
