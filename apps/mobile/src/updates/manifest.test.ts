@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { availableUpdate, compareVersions, parseManifest } from './manifest';
+import { availableUpdate, compareVersions, nextRange, parseManifest } from './manifest';
 
 const apk = { url: 'https://example.com/dl/agent-relay-0.7.0.apk', size: 1000 };
 
@@ -28,5 +28,11 @@ describe('release manifest', () => {
     expect(availableUpdate(manifest, 'android', '0.7.0')).toBeNull();
     expect(availableUpdate({ version: '0.7.0' }, 'android', '0.6.0')).toBeNull();
     expect(availableUpdate({ version: '0.7.0' }, 'ios', '0.6.0')).toEqual({ version: '0.7.0' });
+  });
+
+  it('splits a download into ranges and resumes from what is there', () => {
+    expect(nextRange(0, 10, 4)).toEqual({ start: 0, end: 3 });
+    expect(nextRange(8, 10, 4)).toEqual({ start: 8, end: 9 });
+    expect(nextRange(10, 10, 4)).toBeNull();
   });
 });

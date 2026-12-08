@@ -3,6 +3,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
+import { downloadInPieces } from './download';
 import { availableUpdate, CHECK_INTERVAL_MS, parseManifest, type ReleaseManifest } from './manifest';
 
 /** Where releases are announced; forks set AGENT_RELAY_UPDATE_URL at build time (app.config.ts). */
@@ -111,14 +112,18 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         const folder = new Directory(Paths.cache, 'updates');
         folder.create({ intermediates: true, idempotent: true });
         const file = new File(folder, `agent-relay-${release.version}.apk`);
-        // Keep only this release's APK; reuse it when the installer was cancelled earlier.
-        for (const entry of folder.list()) if (entry.uri !== file.uri) entry.delete();
-        if (!(file.exists && apk.size && file.size === apk.size)) {
+        // Keep only this release's download: a finished APK is reused when the installer was
+        // cancelled, and a partial one is continued.
+        for (const entry of folder.list()) if (!entry.name.startsWith(file.name)) entry.delete();
+        if (apk.size) {
+          if (!(file.exists && file.size === apk.size)) {
+            await downloadInPieces(apk.url, file, apk.size, (progress) => setState({ phase: 'downloading', release, progress }));
+          }
+        } else {
           if (file.exists) file.delete();
           await File.downloadFileAsync(apk.url, file, {
             onProgress: ({ bytesWritten, totalBytes }) => {
-              const total = totalBytes > 0 ? totalBytes : apk.size;
-              setState({ phase: 'downloading', release, progress: total ? Math.min(1, bytesWritten / total) : null });
+              setState({ phase: 'downloading', release, progress: totalBytes > 0 ? Math.min(1, bytesWritten / totalBytes) : null });
             },
           });
         }

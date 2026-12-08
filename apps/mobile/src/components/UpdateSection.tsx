@@ -70,6 +70,11 @@ export function UpdateSection() {
               <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.check')}</Text>
             </Pressable>
           )}
+          {state.phase === 'failed' && state.error === 'download' && release?.android && !ios ? (
+            <Pressable onPress={() => void Linking.openURL(release.android!.url)} style={styles.link} accessibilityRole="link">
+              <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.openInBrowser')}</Text>
+            </Pressable>
+          ) : null}
           {release?.notesUrl ? (
             <Pressable onPress={() => void Linking.openURL(release.notesUrl!)} style={styles.link} accessibilityRole="link">
               <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.notes')}</Text>
@@ -108,7 +113,7 @@ const styles = StyleSheet.create({
   status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusText: { fontSize: 15, flexShrink: 1 },
   note: { fontSize: 13, lineHeight: 18 },
-  actions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16 },
   action: { height: 40, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   primaryText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   link: { height: 40, justifyContent: 'center' },
