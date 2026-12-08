@@ -57,7 +57,7 @@ Set these in the repository's Settings → Secrets and variables → Actions. Ac
 | `UPDATE_URL` | variable | Optional, the manifest the app checks, default `https://agent-relay.site/dl/latest.json` |
 | `IOS_INSTALL_URL` | variable | Optional, a public TestFlight or App Store link shown on the site and in the app |
 | `IOS_RELEASE` | variable | `true` to build and submit the iOS app |
-| `EXPO_TOKEN` | secret | An Expo access token (expo.dev → Account settings → Access tokens) |
+| `EXPO_TOKEN` | secret | An Expo access token that can see the project: a personal access token of the account that owns it (expo.dev → Account settings → Access tokens), or a robot of the organization that owns it. A robot of another organization fails with `Entity Not Authorized`. |
 | `EXPO_OWNER`, `EAS_PROJECT_ID` | secrets | The Expo account and EAS project |
 | `APPLE_TEAM_ID`, `APPLE_TEAM_TYPE` | secrets | The Apple developer team (`APPLE_TEAM_TYPE` is `INDIVIDUAL` or `COMPANY_OR_ORGANIZATION`) |
 | `ASC_APP_ID` | secret | The app's Apple ID in App Store Connect |
