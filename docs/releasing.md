@@ -42,7 +42,7 @@ The relay itself deploys with each release, so a relay change ships with the app
 
 ## Secrets and variables
 
-Set these in the repository's Settings → Secrets and variables → Actions. Jobs whose credentials are missing are skipped with a warning.
+Set these in the repository's Settings → Secrets and variables → Actions. Account IDs are secrets too, so they are masked in the public workflow logs. Jobs whose credentials are missing are skipped with a warning.
 
 | Name | Kind | What |
 | --- | --- | --- |
@@ -50,14 +50,15 @@ Set these in the repository's Settings → Secrets and variables → Actions. Jo
 | `ANDROID_KEYSTORE_PASSWORD` | secret | Its password |
 | `ANDROID_KEY_ALIAS` | variable | Optional, default `agent-relay` |
 | `VERCEL_TOKEN` | secret | A Vercel access token for the team that owns the relay project |
-| `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | variables | From `apps/relay/.vercel/project.json` after `vercel link` |
+| `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | secrets | From `apps/relay/.vercel/project.json` after `vercel link` |
 | `SITE_URL` | variable | Optional, default `https://agent-relay.site` |
 | `UPDATE_URL` | variable | Optional, the manifest the app checks, default `https://agent-relay.site/dl/latest.json` |
 | `IOS_INSTALL_URL` | variable | Optional, a public TestFlight or App Store link shown on the site and in the app |
+| `IOS_RELEASE` | variable | `true` to build and submit the iOS app |
 | `EXPO_TOKEN` | secret | An Expo access token (expo.dev → Account settings → Access tokens) |
-| `EXPO_OWNER`, `EAS_PROJECT_ID` | variables | The Expo account and EAS project; the iOS job only runs when `EAS_PROJECT_ID` is set |
-| `APPLE_TEAM_ID`, `APPLE_TEAM_TYPE` | variables | The Apple developer team (`APPLE_TEAM_TYPE` is `INDIVIDUAL` or `COMPANY_OR_ORGANIZATION`) |
-| `ASC_APP_ID` | variable | The app's Apple ID in App Store Connect |
+| `EXPO_OWNER`, `EAS_PROJECT_ID` | secrets | The Expo account and EAS project |
+| `APPLE_TEAM_ID`, `APPLE_TEAM_TYPE` | secrets | The Apple developer team (`APPLE_TEAM_TYPE` is `INDIVIDUAL` or `COMPANY_OR_ORGANIZATION`) |
+| `ASC_APP_ID` | secret | The app's Apple ID in App Store Connect |
 | `ASC_API_KEY_P8_BASE64`, `ASC_KEY_ID`, `ASC_ISSUER_ID` | secrets | An App Store Connect team API key (App Manager role) for signing and TestFlight uploads |
 
 ## Releasing by hand
