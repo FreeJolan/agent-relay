@@ -75,6 +75,11 @@ export function UpdateSection() {
               <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.openInBrowser')}</Text>
             </Pressable>
           ) : null}
+          {ios && !release ? (
+            <Pressable onPress={() => void Linking.openURL('itms-beta://')} style={styles.link} accessibilityRole="link">
+              <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.openTestFlight')}</Text>
+            </Pressable>
+          ) : null}
           {release?.notesUrl ? (
             <Pressable onPress={() => void Linking.openURL(release.notesUrl!)} style={styles.link} accessibilityRole="link">
               <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.notes')}</Text>

@@ -76,7 +76,12 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         const checkedAt = Date.now();
         setState(release ? { phase: 'available', release, checkedAt } : { phase: 'current', checkedAt });
       })
-      .catch((err: unknown) => setState({ phase: 'failed', error: 'check', message: messageOf(err) }))
+      .catch((err: unknown) => {
+        // Try again the next time the app comes to the front (on iOS's first launch the check
+        // runs before the user has allowed network access).
+        lastCheck.current = 0;
+        setState({ phase: 'failed', error: 'check', message: messageOf(err) });
+      })
       .finally(() => {
         busy.current = false;
       });

@@ -56,6 +56,8 @@ export function compareVersions(a: string, b: string): number {
 export function availableUpdate(manifest: ReleaseManifest, platform: UpdatePlatform, current: string): ReleaseManifest | null {
   if (compareVersions(manifest.version, current) <= 0) return null;
   if (platform === 'android' && !manifest.android) return null;
+  // iOS builds reach TestFlight separately from the APK; only an iOS entry says one exists.
+  if (platform === 'ios' && !manifest.ios) return null;
   return manifest;
 }
 
