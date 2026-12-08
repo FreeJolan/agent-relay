@@ -1,0 +1,36 @@
+# Agents
+
+## Claude Code in Orca
+
+[Orca](https://github.com/stablyai/orca) 1.4.290 or newer (the `orca agent list / read / send` commands).
+
+- **Sessions** come from `orca agent list`. Chats can receive messages; agents running in Orca terminals are read-only.
+- **History** is read from Claude Code's own transcript (`~/.claude/projects/…/<session>.jsonl`), found through Orca's session database, so the phone sees every message and tool call, paged backwards as you scroll up.
+- **Sending** uses `orca agent send`: a message queues behind the current turn, or "Steer now" (`--now`) joins the running turn. Messages appear in Orca as your own.
+- **Questions and approvals:** `agent-relay hooks install` adds a `PermissionRequest` hook to `~/.claude/settings.json` (Orca sessions only). `AskUserQuestion`, `ExitPlanMode` and other permission prompts show on the phone while the desktop prompt stays usable; whichever answers first wins.
+- **New task:** `orca agent launch --surface chat` in a workspace you pick.
+- **Stop:** Orca has no cancel command for chats, so the phone sends a "stop now" message with `--now`; the agent ends its turn after the current step.
+- **Changes:** the session's worktree: uncommitted files with line counts, a per-file diff, and the last commits.
+
+Messages to agents in Orca terminals are not supported: typing into a terminal whose agent has exited would run the text in the shell.
+
+## Antigravity
+
+The Antigravity desktop app must be running for sending, stopping and new tasks; history works either way.
+
+- **Sessions** come from `~/.gemini/antigravity/conversation_summaries.db` (opened read-only); **history** from each conversation's `transcript.jsonl`.
+- **Sending:** `agent-relay hooks install` adds a sidecar (`~/.gemini/config/sidecars/agent-relay/`) that posts phone messages with `agentapi send-message --as-user`, so they are recorded as your own messages. Without the sidecar they arrive as system messages.
+- **Questions:** a `PreToolUse` hook for `ask_question` in `~/.gemini/config/hooks.json`. It holds a question for the phone only while nobody has used the Mac for 2 minutes and gives it back to the desktop the moment someone does. Set `"antigravityHold": "always"` in `~/.agent-relay/config.json` to always hold.
+- **New task:** `agentapi new-conversation` through the running app.
+- **Stop:** `CancelCascadeInvocation` on the app's language server, the same call as its stop button.
+- **Artifacts:** the conversation's Markdown documents and browser screenshots (images are downscaled to 1080 px JPEG).
+
+## Codex desktop (read-only)
+
+The 40 most recently updated threads from `~/.codex/session_index.jsonl`, with their history from the rollout files in `~/.codex/sessions/`, the status from the last `task_started` / `task_complete`, and changes for the thread's folder when it is a git repository.
+
+Posting into a Codex thread would be possible: `codex queue --thread <id> --message <text>` puts a message on the thread's queue, and whichever app server next loads the thread runs it. It is not built because a turn run while the desktop app is closed would run headless with the thread's own permissions.
+
+## Hooks
+
+`npm run agent-relay -- hooks install|uninstall|status` adds or removes only Agent Relay's own entries and backs up every file it changes to `~/.agent-relay/backups/` first. The hook commands do nothing (and never block the agent) when the daemon is not running.

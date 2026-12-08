@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "Used to scan the pairing QR code shown on your Mac."
+  }
+}

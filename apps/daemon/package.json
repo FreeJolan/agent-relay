@@ -1,0 +1,20 @@
+{
+  "name": "@agent-relay/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Mac-side daemon: reads Orca and Antigravity sessions and talks to the phone through Upstash.",
+  "scripts": {
+    "cli": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@agent-relay/crypto": "*",
+    "@agent-relay/i18n": "*",
+    "@agent-relay/protocol": "*",
+    "@agent-relay/transport": "*",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/qrcode": "^1.5.6"
+  }
+}

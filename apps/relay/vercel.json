@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "echo 'functions are pre-bundled by build.mjs'",
+  "buildCommand": "node build.mjs",
+  "outputDirectory": "public",
+  "cleanUrls": true,
+  "regions": ["sin1"],
+  "functions": {
+    "api/ws.mjs": { "maxDuration": 800, "memory": 1024 },
+    "api/health.mjs": { "maxDuration": 10, "memory": 1024 }
+  },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "cache-control", "value": "no-store" },
+        { "key": "x-content-type-options", "value": "nosniff" }
+      ]
+    },
+    {
+      "source": "/dl/(.*)\\.apk",
+      "headers": [
+        { "key": "cache-control", "value": "public, max-age=3600" },
+        { "key": "content-type", "value": "application/vnd.android.package-archive" }
+      ]
+    }
+  ]
+}

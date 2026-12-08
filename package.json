@@ -1,0 +1,25 @@
+{
+  "name": "agent-relay",
+  "private": true,
+  "description": "Check and drive the coding agents running on your Mac from your phone.",
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "tools/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "relay:deploy": "npm run deploy -w @agent-relay/relay",
+    "agent-relay": "NODE_NO_WARNINGS=1 node --import tsx apps/daemon/src/cli.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

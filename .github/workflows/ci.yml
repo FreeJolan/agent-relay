@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Typecheck (daemon, relay, packages, tools)
+        run: npm run typecheck
+      - name: Tests
+        run: npm test
+      - name: Typecheck the app
+        working-directory: apps/mobile
+        run: npx tsc --noEmit
+      - name: Lint the app
+        working-directory: apps/mobile
+        run: npx expo lint --max-warnings 0

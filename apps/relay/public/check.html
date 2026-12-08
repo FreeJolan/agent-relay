@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent Relay connectivity check</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2129; --muted: #6b7280; --line: #e5e7eb;
+    --ok: #0f9d58; --bad: #d93025; --warn: #b26a00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1b1e24; --text: #e8eaed; --muted: #9aa0a6; --line: #2c3038; --ok: #34c77b; --bad: #f28b82; --warn: #fbbc04; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 20px; margin: 4px 0 2px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; word-break: break-all; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .k { color: var(--muted); }
+  .v { text-align: right; font-variant-numeric: tabular-nums; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  #verdict { font-size: 18px; font-weight: 600; }
+  button { width: 100%; padding: 12px; font-size: 16px; border-radius: 10px; border: 0; background: #2563eb; color: #fff; }
+  button:disabled { opacity: .5; }
+  pre { white-space: pre-wrap; word-break: break-all; font-size: 12px; color: var(--muted); margin: 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 data-t="title"></h1>
+  <div class="sub" id="host"></div>
+
+  <div class="card"><div id="verdict"></div><div class="sub" id="hint" style="margin:4px 0 0"></div></div>
+
+  <div class="card">
+    <div class="row"><span class="k" data-t="https"></span><span class="v" id="http">…</span></div>
+    <div class="row"><span class="k" data-t="region"></span><span class="v" id="region">…</span></div>
+    <div class="row"><span class="k" data-t="wsOpen"></span><span class="v" id="wsopen">…</span></div>
+    <div class="row"><span class="k" data-t="rtt"></span><span class="v" id="rtt">…</span></div>
+    <div class="row"><span class="k" data-t="hold"></span><span class="v" id="hold">…</span></div>
+  </div>
+
+  <div class="card"><pre id="log"></pre></div>
+  <button id="again" disabled data-t="again"></button>
+</main>
+<script>
+// Checks whether this network can reach the relay: HTTPS, a WebSocket, round trips, and a 60 s hold.
+const TEXT = {
+  en: {
+    title: 'Agent Relay connectivity check', testing: 'Testing…', https: 'HTTPS requests', region: 'Function region',
+    wsOpen: 'WebSocket connect', rtt: 'Round trip (20 times)', hold: 'Hold for 60 s', again: 'Test again',
+    ok: 'OK', median: 'median', failed: 'Failed', connectTimeout: 'Connect timed out (10 s)', connectFailed: 'Could not connect',
+    echoTimeout: (n) => 'Echo ' + n + ' timed out', holding: (s) => 'Holding ' + s + ' s…', droppedAt: (s) => 'Connection dropped after ' + s + ' s',
+    lost: (n) => 'Lost ' + n + ' / 12', stable: 'Stable', good: '✅ This network works', bad: '❌ This network has a problem',
+    hint: 'If something failed, note the network (Wi-Fi or cellular, carrier, VPN on or off) and try another one.',
+  },
+  zh: {
+    title: 'Agent Relay 连通性测试', testing: '测试中…', https: 'HTTPS 请求', region: '函数区域',
+    wsOpen: 'WebSocket 建连', rtt: '往返延迟（20 次）', hold: '保持 60 秒', again: '再测一次',
+    ok: '正常', median: '中位', failed: '失败', connectTimeout: '建连超时（10 秒）', connectFailed: '建连失败',
+    echoTimeout: (n) => '第 ' + n + ' 次回显超时', holding: (s) => '进行中 ' + s + ' 秒…', droppedAt: (s) => '连接在第 ' + s + ' 秒断开',
+    lost: (n) => '丢了 ' + n + ' / 12 次', stable: '稳定', good: '✅ 这个网络可以用', bad: '❌ 这个网络有问题',
+    hint: '如果有失败项，记下当前网络（Wi-Fi / 蜂窝、运营商、是否开了 VPN），换个网络再试。',
+  },
+};
+const T = /^zh/i.test(navigator.language || '') ? TEXT.zh : TEXT.en;
+document.documentElement.lang = T === TEXT.zh ? 'zh-CN' : 'en';
+document.title = T.title;
+for (const el of document.querySelectorAll('[data-t]')) el.textContent = T[el.dataset.t];
+const $ = (id) => document.getElementById(id);
+const logLines = [];
+function log(s) { logLines.push(new Date().toLocaleTimeString() + '  ' + s); $('log').textContent = logLines.join('\n'); }
+function set(id, text, cls) { const el = $(id); el.textContent = text; el.className = 'v ' + (cls || ''); }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const pct = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+
+$('host').textContent = location.host + ' · ' + navigator.userAgent.replace(/^Mozilla\/5\.0 /, '');
+
+async function testHttp() {
+  const times = [];
+  let region = '?';
+  for (let i = 0; i < 5; i++) {
+    const t0 = performance.now();
+    const res = await fetch('/api/health?i=' + i + '&t=' + Date.now(), { cache: 'no-store' });
+    const body = await res.json();
+    times.push(performance.now() - t0);
+    region = body.region;
+  }
+  set('http', T.ok + ' · ' + T.median + ' ' + Math.round(pct(times, 0.5)) + ' ms', 'ok');
+  set('region', region);
+  log('HTTPS ' + times.map(Math.round).join(', ') + ' ms');
+}
+
+function openWs() {
+  return new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/ws');
+    const timer = setTimeout(() => { ws.close(); reject(new Error(T.connectTimeout)); }, 10000);
+    ws.onopen = () => { clearTimeout(timer); resolve({ ws, ms: performance.now() - t0 }); };
+    ws.onerror = () => { clearTimeout(timer); reject(new Error(T.connectFailed)); };
+  });
+}
+
+function echo(ws, n) {
+  return new Promise((resolve, reject) => {
+    const c = performance.now();
+    const timer = setTimeout(() => reject(new Error(T.echoTimeout(n))), 5000);
+    const onMsg = (ev) => {
+      const f = JSON.parse(ev.data);
+      if (f.t === 'echo' && f.n === n) { clearTimeout(timer); ws.removeEventListener('message', onMsg); resolve({ rtt: performance.now() - c, region: f.region }); }
+    };
+    ws.addEventListener('message', onMsg);
+    ws.send(JSON.stringify({ t: 'echo', n, c }));
+  });
+}
+
+async function run() {
+  $('again').disabled = true;
+  $('verdict').textContent = T.testing; $('verdict').className = '';
+  $('hint').textContent = '';
+  for (const id of ['http', 'region', 'wsopen', 'rtt', 'hold']) set(id, '…');
+  logLines.length = 0;
+  let ok = true;
+  try { await testHttp(); } catch (e) { ok = false; set('http', T.failed, 'bad'); log('HTTPS: ' + e.message); }
+
+  let ws;
+  try {
+    const opened = await openWs();
+    ws = opened.ws;
+    set('wsopen', T.ok + ' · ' + Math.round(opened.ms) + ' ms', 'ok');
+    const rtts = [];
+    for (let n = 1; n <= 20; n++) { rtts.push((await echo(ws, n)).rtt); await sleep(150); }
+    set('rtt', T.median + ' ' + Math.round(pct(rtts, 0.5)) + ' / P90 ' + Math.round(pct(rtts, 0.9)) + ' ms', 'ok');
+    log('RTT ' + rtts.map(Math.round).join(', '));
+    let lost = 0;
+    for (let n = 101; n <= 112; n++) {
+      await sleep(5000);
+      set('hold', T.holding((n - 100) * 5));
+      try { await echo(ws, n); } catch (e) { lost++; log(e.message); }
+      if (ws.readyState !== WebSocket.OPEN) { lost += 112 - n; log(T.droppedAt((n - 100) * 5)); break; }
+    }
+    if (lost) { ok = false; set('hold', T.lost(lost), 'bad'); } else set('hold', T.stable, 'ok');
+  } catch (e) {
+    ok = false;
+    set('wsopen', T.failed, 'bad');
+    log('WebSocket: ' + e.message);
+  } finally {
+    if (ws) ws.close();
+  }
+
+  $('verdict').textContent = ok ? T.good : T.bad;
+  $('verdict').className = ok ? 'ok' : 'bad';
+  $('hint').textContent = T.hint;
+  $('again').disabled = false;
+}
+$('again').onclick = run;
+run();
+</script>
+</body>
+</html>

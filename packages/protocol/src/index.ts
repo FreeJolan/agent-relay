@@ -1,0 +1,337 @@
+/**
+ * Wire protocol between the phone, the Vercel relay and the Mac daemon.
+ *
+ * The relay only sees the envelope layer defined here. Everything inside
+ * `d` is end-to-end encrypted between the phone and the Mac (added in M1
+ * pairing work) and is opaque to the relay and to Upstash.
+ */
+
+// ---------------------------------------------------------------------------
+// Unified session model (Mac daemon -> phone, inside the encrypted payload)
+// ---------------------------------------------------------------------------
+
+/** Where a session lives on the Mac. */
+export type SessionSource = 'orca' | 'antigravity' | 'codex';
+
+export type SessionStatus =
+  /** A turn is in progress. */
+  | 'running'
+  /** The agent asked a question and is waiting for an answer. */
+  | 'waiting_answer'
+  /** A tool call is waiting for permission. */
+  | 'needs_approval'
+  /** Waiting on something only the desktop can do. */
+  | 'waiting_desktop'
+  /** The last turn finished; the agent waits for the next message. */
+  | 'idle'
+  | 'error';
+
+export interface Session {
+  /** `<source>:<native id>`, stable across daemon restarts. */
+  id: string;
+  source: SessionSource;
+  /** Underlying agent, e.g. `claude`, `codex`, `antigravity`. */
+  agent: string;
+  /** Orca: `chat` or `terminal`. Antigravity: always `chat`. */
+  surface: 'chat' | 'terminal';
+  title: string;
+  /** Orca workspace / repo, or the Antigravity workspace when there is one. */
+  project?: string;
+  status: SessionStatus;
+  /** Epoch ms of the last change the source reports. */
+  lastActivityAt: number;
+  /** Short preview of the latest assistant output. */
+  summary?: string;
+  /** Set when the source cannot return history for this session (no detail view). */
+  noHistory?: true;
+  /** The phone can send messages to this session (Orca chats, Antigravity). */
+  canSend?: true;
+  /** Something the agent is waiting on that the phone can answer. Overrides `status`. */
+  pending?: PendingInteraction;
+}
+
+// ---------------------------------------------------------------------------
+// Interactions the phone can answer (M2)
+// ---------------------------------------------------------------------------
+
+export interface PendingQuestionItem {
+  question: string;
+  header?: string;
+  options: { label: string; description?: string }[];
+  multiSelect: boolean;
+}
+
+export type PendingInteraction =
+  /** Claude AskUserQuestion / Antigravity ask_question. */
+  | {
+      id: string;
+      kind: 'question';
+      createdAt: number;
+      questions: PendingQuestionItem[];
+      /**
+       * Antigravity only: the question is held for the phone, so the desktop does
+       * not show it until it is answered or released (the Mac user comes back).
+       */
+      heldForPhone?: true;
+    }
+  /** Claude ExitPlanMode: approve or reject a plan. */
+  | { id: string; kind: 'plan'; createdAt: number; plan: string }
+  /** Any other Claude tool permission prompt. */
+  | { id: string; kind: 'permission'; createdAt: number; toolName: string; summary: string };
+
+export type SessionEventKind =
+  | 'user_msg'
+  | 'assistant_msg'
+  | 'system_msg'
+  | 'tool_call'
+  | 'tool_result'
+  | 'question'
+  | 'question_answered'
+  | 'error';
+
+export interface SessionEvent {
+  sessionId: string;
+  /**
+   * Antigravity: the transcript step index (stable). Orca: the position inside
+   * the returned window of newest entries (not stable across reads).
+   */
+  seq: number;
+  /** Epoch ms when the source records it (Orca chat history has no timestamps). */
+  ts?: number;
+  kind: SessionEventKind;
+  text?: string;
+  /** summary: what the call does (command, file, query). state: 'done' | 'error' | Orca's own state. */
+  tool?: { name: string; state?: string; summary?: string };
+}
+
+/** Where the phone can start a new task. */
+export interface LaunchTargets {
+  orca?: {
+    agents: { id: string; name: string; default?: true }[];
+    /** Recent, non-archived Orca workspaces (git worktrees and folders). */
+    workspaces: { id: string; name: string; repo?: string; branch?: string; path: string; lastActivityAt: number }[];
+  };
+  antigravity?: { available: boolean };
+}
+
+/** What a session's work changed, for review on the phone. */
+export type SessionChanges =
+  | {
+      kind: 'git';
+      root: string;
+      branch?: string;
+      /** Uncommitted changes against HEAD, plus untracked files. */
+      files: { path: string; status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'other'; added?: number; removed?: number }[];
+      /** Most recent commits on the current branch. */
+      commits: { hash: string; subject: string; ts: number }[];
+      truncated?: true;
+    }
+  /** Antigravity's documents for the conversation (task list, plan, walkthrough…). */
+  | { kind: 'artifacts'; files: { path: string; size: number; mtime: number }[] }
+  | { kind: 'none'; reason: string };
+
+export interface SourceError {
+  source: SessionSource;
+  message: string;
+}
+
+/** Sections of the Mac's self-check (`agent-relay doctor`). */
+export type HealthGroup = 'mac' | 'network' | 'orca' | 'antigravity' | 'codex';
+
+/** One item of the Mac's self-check. */
+export interface HealthCheck {
+  /** Stable id, e.g. `orca.app`. */
+  id: string;
+  group: HealthGroup;
+  label: string;
+  /** `skip`: not applicable on this Mac (e.g. Codex not installed). */
+  level: 'ok' | 'warn' | 'fail' | 'skip';
+  detail?: string;
+  /** What to do on the Mac to fix it. */
+  fix?: string;
+}
+
+export interface HealthReport {
+  checkedAt: number;
+  checks: HealthCheck[];
+}
+
+// ---------------------------------------------------------------------------
+// App layer: phone <-> Mac daemon, carried in the opaque `d` of relay frames.
+//
+// `d` is a sealed JSON envelope from @agent-relay/crypto ({v, n, c}) whose
+// plaintext is a PhoneRequest / MacMessage. The only plaintext messages are the
+// pairing handshake (PairRequest / PlainMacMessage), which carries no secrets.
+// ---------------------------------------------------------------------------
+
+/** First message from a freshly paired phone, sent in the clear. */
+export interface PairRequest {
+  type: 'pair';
+  deviceId: string;
+  /** Phone static X25519 public key (base64url). */
+  devicePub: string;
+  /** Human-readable device name shown on the Mac. */
+  name: string;
+  /** HMAC proof that the phone saw the QR secret (see @agent-relay/crypto). */
+  proof: string;
+  /** Language for the Mac's answer (default English). */
+  locale?: UiLocale;
+}
+
+/** Languages the app and the daemon can show (English is the default). */
+export type UiLocale = 'en' | 'zh';
+
+/** Mac messages that are sent in the clear. */
+export type PlainMacMessage =
+  | { type: 'pair_result'; ok: true; machineName: string }
+  /** `code`: machine-readable reason (`already_used`, `expired`, `bad_proof`, …); `error` is in the requested locale. */
+  | { type: 'pair_result'; ok: false; error: string; code?: string }
+  /** The Mac does not know this device (never paired, or revoked): pair again. */
+  | { type: 'not_paired'; message: string };
+
+/** Longest message the phone may send. */
+export const MAX_MESSAGE_CHARS = 20_000;
+
+/** The phone must send a heartbeat at least this often while it wants updates. */
+export const PHONE_HEARTBEAT_MS = 30_000;
+/** The Mac stops sending to a phone it has not heard from for this long. */
+export const PHONE_TIMEOUT_MS = 60_000;
+
+export type PhoneRequest =
+  /** First message on every connection. The Mac answers `welcome` + `sessions`. */
+  /** `locale`: the language the Mac should use for text it sends to this phone (default English). */
+  | { type: 'hello'; app: string; version: string; locale?: UiLocale }
+  | { type: 'heartbeat' }
+  | { type: 'list_sessions'; reqId: string }
+  /** `before`: return events older than this seq (only when the last history was `stable`). */
+  | { type: 'read_session'; reqId: string; sessionId: string; limit?: number; before?: number }
+  /** The session whose detail screen is open (null = none). Its history is pushed when it changes. */
+  | { type: 'watch_session'; sessionId: string | null }
+  /**
+   * Send a user message. `clientMsgId` makes retries safe: the Mac answers a
+   * repeated id with the first result instead of sending again.
+   * mode 'now' steers a running Orca turn instead of queueing behind it.
+   */
+  | { type: 'send_message'; reqId: string; sessionId: string; text: string; mode?: 'queue' | 'now'; clientMsgId: string }
+  /** Answer a pending question: question text -> chosen label(s) (multi-select joined with ", ") or free text. */
+  | { type: 'answer'; reqId: string; sessionId: string; pendingId: string; answers: Record<string, string> }
+  /** Approve or reject a pending plan / permission. `message` is shown to the agent on reject. */
+  | { type: 'decide'; reqId: string; sessionId: string; pendingId: string; allow: boolean; message?: string }
+  | { type: 'list_targets'; reqId: string; refresh?: boolean }
+  /** Start a task. Answered with action_result whose `detail` is the new session id (when known). */
+  | {
+      type: 'create_session';
+      reqId: string;
+      clientMsgId: string;
+      target: { source: 'orca'; workspaceId: string; agent: string } | { source: 'antigravity' };
+      prompt: string;
+    }
+  /** Ask the agent to stop its current turn (Orca chats: a steering message). */
+  | { type: 'stop_session'; reqId: string; sessionId: string }
+  | { type: 'session_changes'; reqId: string; sessionId: string }
+  /** One changed file's diff (git) or one artifact's text. */
+  | { type: 'read_change'; reqId: string; sessionId: string; path: string }
+  /** The Mac's self-check. `refresh`: run it now instead of returning the last result. */
+  | { type: 'health'; reqId: string; refresh?: boolean };
+
+export type MacMessage =
+  | {
+      type: 'welcome';
+      machineId: string;
+      machineName: string;
+      daemonVersion: string;
+      serverTime: number;
+    }
+  /** Full session list. `rev` increases with every change. */
+  | { type: 'sessions'; reqId?: string; rev: number; sessions: Session[]; errors: SourceError[] }
+  /** Changes since `baseRev`. If the phone does not hold `baseRev`, it sends `list_sessions`. */
+  | { type: 'sessions_patch'; baseRev: number; rev: number; upserts: Session[]; removed: string[]; errors: SourceError[] }
+  /**
+   * History of one session. Without `before`: the newest window. With `before`
+   * (answer to a page request): events older than it. `stable`: seqs are stable
+   * across reads, so the phone may merge pages; otherwise replace.
+   */
+  | { type: 'history'; reqId?: string; sessionId: string; events: SessionEvent[]; hasMore?: boolean; before?: number; stable?: true }
+  | { type: 'targets'; reqId: string; targets: LaunchTargets }
+  | { type: 'changes'; reqId: string; sessionId: string; changes: SessionChanges }
+  /** `image`: text is a data: URL (JPEG, downscaled on the Mac). */
+  | { type: 'change_text'; reqId: string; sessionId: string; path: string; format: 'diff' | 'markdown' | 'text' | 'image'; text: string; truncated?: true }
+  /** Outcome of send_message / answer / decide / create_session / stop_session. */
+  | { type: 'action_result'; reqId: string; ok: boolean; error?: string; detail?: string }
+  /** Answer to every `heartbeat`, so the phone knows the whole path to the Mac works. */
+  | { type: 'heartbeat_ack'; serverTime: number }
+  /** Self-check result: on hello, when the problems change, and as the answer to `health`. */
+  | ({ type: 'health'; reqId?: string } & HealthReport)
+  | { type: 'error'; reqId?: string; message: string };
+
+/** Upstash pub/sub channel the Mac daemon subscribes to. */
+export const macChannel = (machineId: string) => `to:mac:${machineId}`;
+
+/** Upstash pub/sub channel the relay subscribes to for one phone connection. */
+export const phoneChannel = (deviceId: string) => `to:phone:${deviceId}`;
+
+/** Redis key holding a paired device record. */
+export const deviceKey = (deviceId: string) => `device:${deviceId}`;
+
+/** Stored under `deviceKey(deviceId)` as JSON. */
+export interface DeviceRecord {
+  machineId: string;
+  /** Hex SHA-256 of the device bearer token. The token itself is never stored. */
+  tokenHash: string;
+  name: string;
+  createdAt: number;
+  /** Set once the Mac accepted the pairing proof; before that the record expires in 10 minutes. */
+  pairedAt?: number;
+}
+
+/** Default public relay endpoint for phones. */
+export const DEFAULT_RELAY_URL = 'wss://agent-relay.site/api/ws';
+
+// ---------------------------------------------------------------------------
+// Phone <-> relay WebSocket frames (JSON text frames)
+// ---------------------------------------------------------------------------
+
+export type PhoneToRelay =
+  /** Must be the first frame on a relay connection. */
+  | { t: 'auth'; deviceId: string; token: string }
+  /** Opaque payload for the Mac. */
+  | { t: 'msg'; d: string }
+  /** Connectivity probe without auth (V5). The relay echoes it back. */
+  | { t: 'echo'; n: number; c: number };
+
+export type RelayToPhone =
+  | {
+      t: 'ready';
+      connId: string;
+      region: string;
+      /** Milliseconds from now when the client should open a replacement connection. */
+      reconnectInMs: number;
+    }
+  /** Opaque payload from the Mac, forwarded verbatim. */
+  | { t: 'msg'; d: string }
+  /**
+   * Whether the Mac daemon is subscribed, judged by Upstash's PUBLISH receiver
+   * count. Sent after `ready` and whenever a forward finds no receiver.
+   */
+  | { t: 'mac'; online: boolean }
+  | { t: 'echo'; n: number; c: number; s: number; region: string }
+  /** The relay is about to close this connection (max duration). */
+  | { t: 'bye'; reason: string }
+  | { t: 'error'; code: RelayErrorCode; message: string };
+
+export type RelayErrorCode = 'bad_frame' | 'unauthorized' | 'auth_timeout' | 'upstream';
+
+// ---------------------------------------------------------------------------
+// Relay -> Mac messages (published to `macChannel(machineId)` as JSON)
+// ---------------------------------------------------------------------------
+
+export type RelayToMac =
+  /** A phone connection authenticated. `from` is verified by the relay. */
+  | { k: 'open'; from: string; connId: string; ts: number }
+  /** A phone connection closed. */
+  | { k: 'close'; from: string; connId: string; ts: number }
+  /** Opaque payload from the phone. */
+  | { k: 'msg'; from: string; connId: string; ts: number; d: string };
+
+// The Mac publishes `RelayToPhone` frames of type `msg` to `phoneChannel(deviceId)`;
+// the relay forwards them to the phone verbatim.

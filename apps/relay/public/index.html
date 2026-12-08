@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agent Relay</title>
+<meta name="description" content="Check and drive the coding agents running on your Mac from your phone.">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2129; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; --code: #eef0f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --card: #1b1e24; --text: #e8eaed; --muted: #9aa0a6; --line: #2c3038; --accent: #7aa2ff; --code: #23262d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", "PingFang SC", sans-serif; }
+  main { max-width: 600px; margin: 0 auto; padding: 40px 16px calc(32px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  p { margin: 0 0 10px; }
+  .lead { color: var(--muted); margin-bottom: 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  a { color: var(--accent); }
+  .button { display: block; text-align: center; padding: 12px; border-radius: 10px; background: var(--accent); color: #fff; text-decoration: none; font-weight: 600; margin: 10px 0 6px; }
+  .button[aria-disabled="true"] { opacity: .5; pointer-events: none; }
+  code { background: var(--code); padding: 2px 6px; border-radius: 6px; font-size: 14px; word-break: break-all; }
+  footer { margin-top: 24px; font-size: 14px; color: var(--muted); display: flex; gap: 16px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agent Relay</h1>
+  <p class="lead" data-t="lead"></p>
+
+  <div class="card">
+    <h2 data-t="android"></h2>
+    <a class="button" id="apk" aria-disabled="true" data-t="loading"></a>
+    <p class="muted" id="apk-note"></p>
+  </div>
+
+  <div class="card">
+    <h2 data-t="ios"></h2>
+    <p class="muted" id="ios-note"></p>
+  </div>
+
+  <div class="card">
+    <h2 data-t="mac"></h2>
+    <p class="muted" data-t="macText"></p>
+    <a class="button" href="https://github.com/FreeJolan/agent-relay#readme" data-t="setup"></a>
+  </div>
+
+  <footer>
+    <a href="https://github.com/FreeJolan/agent-relay">GitHub</a>
+    <a href="https://github.com/FreeJolan/agent-relay/releases" data-t="releases"></a>
+    <a href="/check" data-t="check"></a>
+  </footer>
+</main>
+<script>
+const TEXT = {
+  en: {
+    lead: 'Check and drive the coding agents on your Mac from your phone: Claude Code in Orca and Antigravity, end-to-end encrypted.',
+    android: 'Android', loading: 'Loading…', download: (v) => 'Download APK (' + v + ')',
+    apkNote: (mb, date) => mb + ' MB · ' + date + '. The app checks for updates itself and installs them when you agree.',
+    noRelease: 'No release yet.', ios: 'iPhone',
+    iosLink: 'Install through TestFlight:', iosNone: 'Not in the App Store yet. Build it from source (see the README), or ask the maintainers for a TestFlight invite.',
+    testflight: 'Join the beta',
+    mac: 'Mac', macText: 'The phone talks to a small daemon on your Mac. Install it from the repository and pair the phone by scanning the code it shows.',
+    setup: 'Set up the Mac', releases: 'All releases', check: 'Connectivity check',
+  },
+  zh: {
+    lead: '在手机上查看和操作 Mac 上的编程 Agent：Orca 里的 Claude Code 和 Antigravity，端到端加密。',
+    android: '安卓', loading: '加载中…', download: (v) => '下载 APK（' + v + '）',
+    apkNote: (mb, date) => mb + ' MB · ' + date + '。App 会自己检查更新，你同意后安装。',
+    noRelease: '还没有发布版本。', ios: 'iPhone',
+    iosLink: '通过 TestFlight 安装：', iosNone: '还没有上架 App Store。可以按 README 从源码构建，或者找维护者要 TestFlight 邀请。',
+    testflight: '加入测试',
+    mac: 'Mac', macText: '手机和 Mac 上的一个小守护进程通信。按仓库里的说明安装，然后扫描它显示的二维码完成配对。',
+    setup: '设置 Mac', releases: '所有版本', check: '连通性测试',
+  },
+};
+const T = /^zh/i.test(navigator.language || '') ? TEXT.zh : TEXT.en;
+document.documentElement.lang = T === TEXT.zh ? 'zh-CN' : 'en';
+for (const el of document.querySelectorAll('[data-t]')) el.textContent = T[el.dataset.t];
+const apk = document.getElementById('apk');
+const iosNote = document.getElementById('ios-note');
+iosNote.textContent = T.iosNone;
+
+fetch('/dl/latest.json', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status))))
+  .then((m) => {
+    if (m.android) {
+      apk.href = m.android.url;
+      apk.textContent = T.download(m.version);
+      apk.removeAttribute('aria-disabled');
+      const date = m.publishedAt ? new Date(m.publishedAt).toLocaleDateString() : '';
+      document.getElementById('apk-note').textContent = T.apkNote((m.android.size / 1e6).toFixed(0), date);
+    }
+    if (m.ios) {
+      iosNote.textContent = T.iosLink + ' ';
+      const link = document.createElement('a');
+      link.href = m.ios.url;
+      link.textContent = T.testflight;
+      iosNote.appendChild(link);
+    }
+  })
+  .catch(() => { apk.textContent = T.noRelease; });
+</script>
+</body>
+</html>

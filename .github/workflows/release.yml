@@ -1,0 +1,123 @@
+# Push a tag like v0.7.0 (after `node scripts/version.mjs 0.7.0` is merged) to release:
+# a signed APK on GitHub Releases and agent-relay.site, and an iOS build on TestFlight.
+# See docs/releasing.md for the secrets and variables it needs.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version in the code
+        run: node scripts/version.mjs --check "$GITHUB_REF_NAME"
+
+  android:
+    needs: [check, version]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci
+      - name: Build and sign the APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          AGENT_RELAY_UPDATE_URL: ${{ vars.UPDATE_URL }}
+        run: |
+          [ -n "$ANDROID_KEY_ALIAS" ] || unset ANDROID_KEY_ALIAS
+          [ -n "$AGENT_RELAY_UPDATE_URL" ] || unset AGENT_RELAY_UPDATE_URL
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          JAVA_HOME_17="$JAVA_HOME" GRADLE_USER_HOME="$HOME/.gradle" apps/mobile/scripts/build-android.sh
+          rm -f "$ANDROID_KEYSTORE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: apps/mobile/dist/agent-relay-*.apk
+          if-no-files-found: error
+
+  publish:
+    needs: android
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: apk
+          path: dist
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum agent-relay-*.apk > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/agent-relay-*.apk dist/SHA256SUMS.txt \
+            --title "Agent Relay ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy-relay.yml
+    secrets: inherit
+
+  ios:
+    needs: [check, version]
+    if: vars.EAS_PROJECT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      EXPO_NO_TELEMETRY: 1
+      EAS_PROJECT_ID: ${{ vars.EAS_PROJECT_ID }}
+      EXPO_OWNER: ${{ vars.EXPO_OWNER }}
+      EXPO_APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+      EXPO_APPLE_TEAM_TYPE: ${{ vars.APPLE_TEAM_TYPE }}
+      EXPO_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_APP_ID: ${{ vars.ASC_APP_ID }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build on EAS and submit to TestFlight
+        working-directory: apps/mobile
+        env:
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          AGENT_RELAY_UPDATE_URL: ${{ vars.UPDATE_URL }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::warning::EXPO_TOKEN is not set; skipping the iOS build"
+            exit 0
+          fi
+          [ -n "$AGENT_RELAY_UPDATE_URL" ] || unset AGENT_RELAY_UPDATE_URL
+          export EXPO_ASC_API_KEY_PATH="$RUNNER_TEMP/asc-api-key.p8"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | base64 -d > "$EXPO_ASC_API_KEY_PATH"
+          node scripts/eas-submit-profile.mjs
+          npx -y eas-cli@28.2.0 build --platform ios --profile production --non-interactive --auto-submit
+          rm -f "$EXPO_ASC_API_KEY_PATH"

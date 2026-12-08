@@ -1,0 +1,19 @@
+{
+  "name": "@agent-relay/probes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "M1 spikes: V6 (Mac <-> Upstash) and an end-to-end phone simulator through the relay.",
+  "scripts": {
+    "register-device": "tsx --env-file=../../apps/relay/.env.local src/register-device.ts",
+    "mac": "tsx --env-file=../../apps/relay/.env.local src/mac.ts",
+    "phone": "tsx src/phone.ts",
+    "app": "tsx src/app.ts",
+    "m2": "tsx src/m2.ts"
+  },
+  "dependencies": {
+    "@agent-relay/protocol": "*",
+    "@agent-relay/transport": "*",
+    "@agent-relay/client": "*"
+  }
+}

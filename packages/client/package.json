@@ -1,0 +1,14 @@
+{
+  "name": "@agent-relay/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Phone-side logic shared by the Expo app and Node simulators: pairing, connection, session store.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@agent-relay/crypto": "*",
+    "@agent-relay/protocol": "*"
+  }
+}

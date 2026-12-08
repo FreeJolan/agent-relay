@@ -1,0 +1,18 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+
+# Vercel
+.vercel/
+
+# Secrets: Upstash credentials and other env files never go into git
+.env
+.env.*
+!.env.example
+
+# Local probe output
+tools/probes/out/
+
+# Release downloads, fetched at deploy time (apps/relay/scripts/fetch-downloads.mjs)
+apps/relay/public/dl/

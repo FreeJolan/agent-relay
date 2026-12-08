@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": ["apps/relay/src", "apps/daemon/src", "packages/*/src", "tools/*/src", "tools/*/*.ts"],
+  "exclude": ["**/node_modules", "**/dist"]
+}

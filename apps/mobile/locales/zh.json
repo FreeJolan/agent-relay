@@ -1,0 +1,5 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "用于扫描电脑上显示的配对二维码。"
+  }
+}

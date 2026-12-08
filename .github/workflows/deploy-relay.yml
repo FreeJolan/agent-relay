@@ -1,0 +1,40 @@
+# Deploys the relay, with the latest release's downloads, to Vercel. Runs after each release, or by
+# hand (Actions → Deploy relay → Run workflow) to redeploy.
+name: Deploy relay
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-relay
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Deploy to Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+          AGENT_RELAY_SITE_URL: ${{ vars.SITE_URL }}
+          AGENT_RELAY_IOS_URL: ${{ vars.IOS_INSTALL_URL }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::warning::VERCEL_TOKEN is not set; skipping the relay deploy"
+            exit 0
+          fi
+          npm run relay:deploy
