@@ -2,7 +2,7 @@
   "expo": {
     "name": "Agent Relay",
     "slug": "agent-relay",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "scheme": "agentrelay",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -28,7 +28,7 @@
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ],
       "predictiveBackGestureEnabled": false,
-      "versionCode": 700,
+      "versionCode": 800,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
