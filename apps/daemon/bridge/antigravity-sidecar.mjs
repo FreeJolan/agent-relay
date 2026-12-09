@@ -38,6 +38,8 @@ function reply(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
+const MODEL = /^[A-Za-z0-9_.:-]{1,80}$/;
+
 const server = createServer((req, res) => {
   if (!authorized(req)) return reply(res, 404, {});
   if (req.method === 'GET' && req.url === '/v1/health') return reply(res, 200, { ok: true, pid: process.pid });
@@ -55,11 +57,14 @@ const server = createServer((req, res) => {
     } catch {
       return reply(res, 400, { ok: false, error: 'bad json' });
     }
-    const { conversationId, text } = body;
+    const { conversationId, text, model } = body;
     if (typeof conversationId !== 'string' || !UUID.test(conversationId) || typeof text !== 'string' || !text.trim()) {
       return reply(res, 400, { ok: false, error: 'bad request' });
     }
-    runAgentapi(['send-message', '--as-user', conversationId, text], (error, stdout, stderr) => {
+    // Optional model for this message (`agentapi send-message --as-user --model=…`).
+    if (model !== undefined && (typeof model !== 'string' || !MODEL.test(model))) return reply(res, 400, { ok: false, error: 'bad model' });
+    const args = ['send-message', '--as-user', ...(model ? [`--model=${model}`] : []), conversationId, text];
+    runAgentapi(args, (error, stdout, stderr) => {
       let parsed;
       try {
         parsed = JSON.parse(stdout);

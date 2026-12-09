@@ -84,12 +84,22 @@ export function useSessionImage(sessionId: string, ref: ImageRef): { image?: Loa
   useEffect(() => {
     if (loaded) return;
     let cancelled = false;
-    loadImage(query, sessionId, refId !== undefined ? { id: refId } : { path: refPath ?? '' }).then(
-      (image) => !cancelled && setState((s) => (s.key === key ? { ...s, image, error: undefined } : s)),
-      (err: unknown) => !cancelled && setState((s) => (s.key === key ? { ...s, error: err instanceof Error ? err.message : String(err) } : s)),
-    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ref = refId !== undefined ? { id: refId } : { path: refPath ?? '' };
+    const load = (retry: boolean) =>
+      loadImage(query, sessionId, ref).then(
+        (image) => !cancelled && setState((s) => (s.key === key ? { ...s, image, error: undefined } : s)),
+        (err: unknown) => {
+          if (cancelled) return;
+          // A just-sent image can be asked for before the Mac has finished writing it: try once more.
+          if (retry) timer = setTimeout(() => load(false), 2_500);
+          else setState((s) => (s.key === key ? { ...s, error: err instanceof Error ? err.message : String(err) } : s));
+        },
+      );
+    load(attempt === 0);
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
   }, [key, attempt, loaded, query, sessionId, refId, refPath]);
   return {

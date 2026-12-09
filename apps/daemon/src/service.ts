@@ -11,9 +11,11 @@
  * - M2: phones send messages to agents and answer the questions / approvals
  *   that hook bridges hold open (hooks-server.ts, pending.ts).
  */
+import { readFileSync } from 'node:fs';
 import { DecryptError, isSealed, SecureChannel, verifyPairingProof, fromB64u } from '@agent-relay/crypto';
 import {
   macChannel,
+  MAX_IMAGES_PER_MESSAGE,
   MAX_MESSAGE_CHARS,
   PHONE_TIMEOUT_MS,
   phoneChannel,
@@ -26,10 +28,11 @@ import {
   type RelayToPhone,
   type Session,
   type SessionChanges,
+  type SessionOptions,
   type SourceError,
 } from '@agent-relay/protocol';
 import { commandCount, keepSubscribed, Upstash, upstashUsage, usageSince, type KeptSubscription, type UpstashUsage } from '@agent-relay/transport';
-import { stopAntigravity } from './antigravity-hub';
+import { antigravityHub, antigravityModelId, antigravityModels, splitAntigravityModel, stopAntigravity } from './antigravity-hub';
 import { audit, sendToAntigravity, sendToOrca, type SendResult } from './actions';
 import type { AntigravityAdapter } from './adapters/antigravity';
 import type { CodexAdapter } from './adapters/codex';
@@ -50,6 +53,8 @@ import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
 import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
+import { OrcaRuntime, type OrcaSessionOptions } from './orca-runtime';
+import { UploadStore, type Upload } from './uploads';
 import { PendingStore } from './pending';
 import { holdAwake } from './power';
 import { SessionRegistry } from './sessions';
@@ -149,6 +154,12 @@ export class RelayService {
   private readonly startedAt = Date.now();
   /** Images recently sent to a phone, ready for the next request. */
   private readonly images = new ImageCache();
+  /** Orca's own RPC: model / effort / plan options, images, a real stop. */
+  private readonly orcaRuntime = new OrcaRuntime();
+  /** Images phones uploaded for their next message. */
+  private readonly uploads = new UploadStore();
+  /** The model the phone picked per Antigravity conversation (used for its next messages). */
+  private readonly antigravityChoice = new Map<string, { model: string; effort?: string }>();
   /** Last self-check (doctor.ts); sent on hello and whenever its problems change. */
   private health: HealthReportSpec | undefined;
   private healthRun: Promise<HealthReportSpec> | undefined;
@@ -188,6 +199,7 @@ export class RelayService {
   }
 
   start(): void {
+    this.uploads.sweep();
     sweepPendingPairings();
     this.log('daemon_start', {
       version: DAEMON_VERSION,
@@ -449,6 +461,19 @@ export class RelayService {
       case 'read_image':
         await this.handleReadImage(deviceId, request);
         break;
+      case 'session_options':
+        await this.handleOptions(deviceId, request.reqId, request.sessionId);
+        break;
+      case 'set_session_option':
+        await this.handleSetOption(deviceId, request);
+        break;
+      case 'upload_image':
+        this.handleUpload(deviceId, request);
+        break;
+      case 'compact_session':
+      case 'rename_session':
+        await this.handleSessionCommand(deviceId, request);
+        break;
       case 'answer':
       case 'decide':
         this.handleResolution(deviceId, request);
@@ -476,24 +501,32 @@ export class RelayService {
         ...(result.delivery ? { detail: result.delivery } : {}),
       });
     const text = typeof request.text === 'string' ? request.text.trim() : '';
-    if (!text) return reply({ ok: false, error: m('error.emptyMessage') });
+    const imageIds = Array.isArray(request.images) ? request.images.filter((i): i is string => typeof i === 'string') : [];
+    if (!text && !imageIds.length) return reply({ ok: false, error: m('error.emptyMessage') });
     if (text.length > MAX_MESSAGE_CHARS) return reply({ ok: false, error: m('error.messageTooLong', { max: MAX_MESSAGE_CHARS }) });
+    if (imageIds.length > MAX_IMAGES_PER_MESSAGE) return reply({ ok: false, error: m('error.tooManyImages') });
     const session = this.sessions.get(request.sessionId);
     if (!session?.canSend) return reply({ ok: false, error: m('error.cannotSend') });
+    let images: Upload[];
+    try {
+      images = imageIds.map((id) => this.uploads.get(id));
+    } catch (err) {
+      return reply({ ok: false, error: err instanceof LocalizedError ? err.text : String(err) });
+    }
 
     const key = `${deviceId}:${String(request.clientMsgId).slice(0, 80)}`;
     let result = this.sent.get(key);
     const repeated = Boolean(result);
     if (!result) {
       const nativeId = session.id.slice(session.id.indexOf(':') + 1);
-      result = session.source === 'orca' ? sendToOrca(nativeId, text, request.mode === 'now') : sendToAntigravity(nativeId, text);
+      result = session.source === 'orca' ? this.sendOrca(nativeId, text, images, request.mode === 'now') : this.sendAntigravity(session.id, nativeId, text, images);
       this.sent.set(key, result);
       if (this.sent.size > 500) this.sent.delete(this.sent.keys().next().value!);
     }
     const outcome = await result;
     if (!repeated) {
       const error = outcome.error ? render('en', outcome.error) : undefined;
-      audit({ deviceId, action: 'send_message', sessionId: session.id, mode: request.mode ?? 'queue', chars: text.length, preview: text.slice(0, 200), ok: outcome.ok, delivery: outcome.delivery, error });
+      audit({ deviceId, action: 'send_message', sessionId: session.id, mode: request.mode ?? 'queue', chars: text.length, images: images.length, preview: text.slice(0, 200), ok: outcome.ok, delivery: outcome.delivery, error });
       this.log('message_sent', { deviceId, sessionId: session.id, ok: outcome.ok, delivery: outcome.delivery, error });
     }
     reply(outcome);
@@ -518,9 +551,9 @@ export class RelayService {
       const target = request.target;
       pending =
         target?.source === 'orca'
-          ? createOrcaSession(String(target.workspaceId), String(target.agent), prompt)
+          ? createOrcaSession(String(target.workspaceId), String(target.agent), prompt, optionalString(request.model), optionalString(request.effort))
           : target?.source === 'antigravity'
-            ? createAntigravitySession(prompt)
+            ? createAntigravitySession(prompt, optionalString(request.model), optionalString(request.effort))
             : Promise.resolve({ ok: false, error: m('error.unknownTarget') });
       this.creates.set(key, pending);
       if (this.creates.size > 100) this.creates.delete(this.creates.keys().next().value!);
@@ -548,7 +581,20 @@ export class RelayService {
       // A real cancel, the same RPC as the stop button in the app.
       result = await stopAntigravity(session.id.slice('antigravity:'.length));
     } else if (session.source === 'orca' && session.canSend) {
-      result = await this.registry.adapter<OrcaAdapter>('orca')!.stop(session.id.slice('orca:'.length));
+      const nativeId = session.id.slice('orca:'.length);
+      // Orca's own Stop (an interrupt) when its RPC is reachable; otherwise a "stop now" message.
+      let interrupted = false;
+      try {
+        interrupted = await this.orcaRuntime.cancel(nativeId);
+      } catch (err) {
+        this.log('orca_runtime_error', { op: 'cancel', error: err instanceof Error ? err.message : String(err) });
+      }
+      result = interrupted ? { ok: true } : await this.registry.adapter<OrcaAdapter>('orca')!.stop(nativeId);
+      if (interrupted) {
+        audit({ deviceId, action: 'stop_session', sessionId: session.id, ok: true, how: 'interrupt' });
+        this.log('session_stop_requested', { deviceId, sessionId: session.id, ok: true, how: 'interrupt' });
+        return this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok: true, detail: 'interrupted' });
+      }
     } else {
       return reply(false, m('error.cannotStop'));
     }
@@ -645,7 +691,9 @@ export class RelayService {
             ? this.registry.adapter<OrcaAdapter>('orca')
             : source === 'antigravity'
               ? this.registry.adapter<AntigravityAdapter>('antigravity')
-              : undefined;
+              : source === 'codex'
+                ? this.registry.adapter<CodexAdapter>('codex')
+                : undefined;
         if (!adapter) throw new LocalizedError(m('error.unsupported'));
         image = await toPhoneImage(await adapter.imageSource(nativeId, ref));
         this.images.set(key, image);
@@ -654,6 +702,142 @@ export class RelayService {
     } catch (err) {
       this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });
     }
+  }
+
+  private async sendOrca(nativeId: string, text: string, images: Upload[], now: boolean): Promise<SendResult> {
+    if (!images.length) return sendToOrca(nativeId, text, now);
+    try {
+      await this.orcaRuntime.send(nativeId, text, images.map((i) => i.path), now);
+      return { ok: true, delivery: 'user' };
+    } catch (err) {
+      return { ok: false, error: m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }) };
+    }
+  }
+
+  private async sendAntigravity(sessionId: string, nativeId: string, text: string, images: Upload[]): Promise<SendResult> {
+    if (images.length) {
+      return sendToAntigravity(nativeId, text, { images: images.map((i) => ({ mimeType: i.mimeType, data: readFileSync(i.path) })) });
+    }
+    const choice = this.antigravityChoice.get(sessionId);
+    return sendToAntigravity(nativeId, text, choice ? { model: antigravityModelId(choice.model, choice.effort) } : {});
+  }
+
+  /** What the phone can change about a session (empty when nothing: read-only sources, Orca not reachable). */
+  private async optionsFor(sessionId: string): Promise<SessionOptions> {
+    const session = this.sessions.get(sessionId);
+    if (!session?.canSend) return {};
+    const nativeId = session.id.slice(session.id.indexOf(':') + 1);
+    if (session.source === 'orca') {
+      let options: OrcaSessionOptions;
+      try {
+        options = await this.orcaRuntime.options(nativeId);
+      } catch (err) {
+        this.log('orca_runtime_error', { op: 'options', error: err instanceof Error ? err.message : String(err) });
+        return {};
+      }
+      const commands = await this.orcaRuntime.commands(nativeId).catch(() => []);
+      const conversationCommands = Array.isArray(options.conversationCommands) ? (options.conversationCommands as unknown[]) : [];
+      const current = options.current ?? {};
+      return {
+        models: (options.models ?? []).map((model) => ({
+          id: model.id,
+          label: model.label,
+          ...(model.efforts?.length ? { efforts: model.efforts.map((e) => ({ value: e.value, label: e.label })) } : {}),
+          ...(model.isDefault ? { default: true as const } : {}),
+        })),
+        ...(current.model ? { model: current.model } : {}),
+        ...(current.effort ? { effort: current.effort } : {}),
+        ...(current.interactionMode ? { plan: current.interactionMode === 'plan' } : {}),
+        ...(options.acceptsImages ? { images: true as const } : {}),
+        ...(conversationCommands.includes('compact') ? { compact: true as const } : {}),
+        rename: true,
+        commands: commands.slice(0, 120).map((c) => ({
+          name: c.name,
+          ...(c.description ? { description: c.description.slice(0, 200) } : {}),
+          ...(c.kind === 'skill' ? { skill: true as const } : {}),
+        })),
+      };
+    }
+    if (session.source === 'antigravity') {
+      const hub = antigravityHub();
+      if (!hub) return { images: true };
+      let models: Awaited<ReturnType<typeof antigravityModels>> = [];
+      try {
+        models = await antigravityModels(hub);
+      } catch {
+        // offline or signed out
+      }
+      const used = await this.registry.adapter<AntigravityAdapter>('antigravity')?.lastModel(nativeId);
+      const current = this.antigravityChoice.get(sessionId) ?? (used ? splitAntigravityModel(used, models) : undefined);
+      return {
+        ...(models.length ? { models } : {}),
+        ...(current?.model ? { model: current.model } : {}),
+        ...(current?.effort ? { effort: current.effort } : {}),
+        images: true,
+      };
+    }
+    return {};
+  }
+
+  private async handleOptions(deviceId: string, reqId: string, sessionId: string): Promise<void> {
+    this.send(deviceId, { type: 'session_options', reqId, sessionId, options: await this.optionsFor(sessionId) });
+  }
+
+  private async handleSetOption(deviceId: string, request: Extract<PhoneRequest, { type: 'set_session_option' }>): Promise<void> {
+    const session = this.sessions.get(request.sessionId);
+    const value = typeof request.value === 'string' ? request.value.slice(0, 200) : '';
+    const fail = (error: Text) => this.send(deviceId, { type: 'error', reqId: request.reqId, message: render(this.localeOf(deviceId), error) });
+    if (!session?.canSend || !value) return fail(m('error.optionUnsupported'));
+    const nativeId = session.id.slice(session.id.indexOf(':') + 1);
+    try {
+      if (session.source === 'orca') {
+        if (request.key === 'plan') await this.orcaRuntime.setOption(nativeId, 'interactionMode', value === 'true' ? 'plan' : 'default');
+        else if (request.key === 'model' || request.key === 'effort') await this.orcaRuntime.setOption(nativeId, request.key, value);
+        else return fail(m('error.optionUnsupported'));
+      } else if (session.source === 'antigravity' && (request.key === 'model' || request.key === 'effort')) {
+        const current = this.antigravityChoice.get(session.id) ?? (await this.optionsFor(session.id));
+        const model = request.key === 'model' ? value : current.model;
+        if (!model) return fail(m('error.optionUnsupported'));
+        const effort = request.key === 'effort' ? value : request.key === 'model' ? undefined : current.effort;
+        this.antigravityChoice.set(session.id, { model, ...(effort ? { effort } : {}) });
+      } else return fail(m('error.optionUnsupported'));
+    } catch (err) {
+      return fail(err instanceof Error ? err.message.slice(0, 300) : String(err));
+    }
+    audit({ deviceId, action: 'set_session_option', sessionId: session.id, key: request.key, value });
+    await this.handleOptions(deviceId, request.reqId, session.id);
+  }
+
+  private handleUpload(deviceId: string, request: Extract<PhoneRequest, { type: 'upload_image' }>): void {
+    const reply = (ok: boolean, error?: Text) =>
+      this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok, ...(error ? { error: render(this.localeOf(deviceId), error) } : {}) });
+    try {
+      this.uploads.append(String(request.uploadId), Number(request.offset), Number(request.total), String(request.data ?? ''), String(request.mimeType));
+      reply(true);
+    } catch (err) {
+      reply(false, err instanceof LocalizedError ? err.text : err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async handleSessionCommand(deviceId: string, request: Extract<PhoneRequest, { type: 'compact_session' | 'rename_session' }>): Promise<void> {
+    const reply = (ok: boolean, error?: Text) =>
+      this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok, ...(error ? { error: render(this.localeOf(deviceId), error) } : {}) });
+    const session = this.sessions.get(request.sessionId);
+    if (!session?.canSend || session.source !== 'orca') return reply(false, m('error.optionUnsupported'));
+    const nativeId = session.id.slice('orca:'.length);
+    try {
+      if (request.type === 'compact_session') await this.orcaRuntime.compact(nativeId);
+      else {
+        const name = typeof request.name === 'string' ? request.name.trim().slice(0, 200) : '';
+        if (!name) return reply(false, m('error.optionUnsupported'));
+        await this.orcaRuntime.rename(nativeId, name);
+        void this.refreshSessions(true).catch(() => {});
+      }
+    } catch (err) {
+      return reply(false, m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }));
+    }
+    audit({ deviceId, action: request.type, sessionId: session.id });
+    reply(true);
   }
 
   private handleResolution(deviceId: string, request: Extract<PhoneRequest, { type: 'answer' | 'decide' }>): void {
@@ -927,4 +1111,8 @@ export class RelayService {
         }
       });
   }
+}
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, 100) : undefined;
 }

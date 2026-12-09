@@ -37,6 +37,9 @@ export interface TranscriptStep {
   content?: string;
   error?: string;
   tool_calls?: { name?: string; args?: unknown }[];
+  /** PLANNER_RESPONSE: the model's reasoning, and which model answered ("gemini-4-neon-medium"). */
+  thinking?: string;
+  model?: string;
   /** Images of the step (user uploads, browser screenshots) as file URIs or paths. */
   media?: { mime_type?: string; uri?: string }[];
 }
@@ -159,7 +162,9 @@ export function stepsToEvents(sessionId: string, steps: TranscriptStep[]): Sessi
         events.push({ ...base, kind: 'user_msg', ...(typed ? { text: typed } : {}), ...(images ? { images } : {}) });
         break;
       }
-      case 'PLANNER_RESPONSE':
+      case 'PLANNER_RESPONSE': {
+        const thinking = clip(step.thinking, MAX_EVENT_TEXT);
+        if (thinking) events.push({ ...base, kind: 'thinking', text: thinking });
         if (text) events.push({ ...base, kind: 'assistant_msg', text });
         for (const call of step.tool_calls ?? []) {
           const name = call.name ?? 'tool';
@@ -168,6 +173,7 @@ export function stepsToEvents(sessionId: string, steps: TranscriptStep[]): Sessi
           events.push({ ...base, kind: 'tool_call', tool: { name, ...(summary ? { summary } : {}), ...(detail ? { detail } : {}) } });
         }
         break;
+      }
       case 'GENERIC': {
         const result = cleanResult(text);
         const images = stepImages(step);
@@ -324,6 +330,17 @@ export class AntigravityAdapter implements Adapter {
     if (before !== undefined) steps = steps.filter((s) => (s.step_index ?? 0) < before);
     const page = steps.slice(-limit);
     return { events: stepsToEvents(`antigravity:${nativeId}`, page), hasMore: steps.length > page.length, stable: true };
+  }
+
+  /** The model that wrote the conversation's latest reply ("gemini-4-neon-medium"). */
+  async lastModel(conversationId: string): Promise<string | undefined> {
+    if (!/^[0-9a-f-]{36}$/i.test(conversationId)) return undefined;
+    try {
+      const steps = parseSteps(await readTailLines(this.transcriptPath(conversationId), 256 * 1024));
+      return steps.reverse().find((s) => s.type === 'PLANNER_RESPONSE' && s.model)?.model;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

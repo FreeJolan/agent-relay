@@ -1,14 +1,14 @@
 # Agent Relay
 
-Watch and drive the coding agents running on your Mac from your phone. See every session live, send messages, answer the agents' questions and approve their plans, start new tasks, stop a run, and review what changed, all end-to-end encrypted through a relay you host yourself.
+Watch and drive the coding agents running on your Mac from your phone. See every session live, send messages and images, pick the model, answer the agents' questions and approve their plans, start new tasks, stop a run, and review what changed, all end-to-end encrypted through a relay you host yourself.
 
 Supported agents:
 
 | Agent | Read | Send / answer / approve | New task | Stop |
 | --- | --- | --- | --- | --- |
-| Claude Code in [Orca](https://github.com/stablyai/orca) chats | ✓ shown like Orca's desktop chat: tool calls, diffs, reasoning, images | ✓ | ✓ | soft stop |
-| [Antigravity](https://antigravity.google) desktop | ✓ with images and artifacts | ✓ | ✓ | ✓ |
-| Codex desktop | ✓ read-only | | | |
+| Claude Code in [Orca](https://github.com/stablyai/orca) chats | ✓ shown like Orca's desktop chat: tool calls, diffs, reasoning, images | ✓ with images; model, effort, plan mode, slash commands, /compact, rename | ✓ with a model | ✓ |
+| [Antigravity](https://antigravity.google) desktop | ✓ with reasoning, images and artifacts | ✓ with images; model and thinking level | ✓ with a model | ✓ |
+| Codex desktop | ✓ read-only, with images | | | |
 
 The app is in English and Chinese (it follows the phone's language; you can switch in Settings).
 

@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { ModelOption } from '@agent-relay/protocol';
 import { m, type Text } from './i18n';
 
 export interface AntigravityHub {
@@ -62,4 +63,66 @@ export async function stopAntigravity(conversationId: string): Promise<{ ok: boo
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message.slice(0, 300) : String(err) };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------
+
+interface GroupedModel {
+  displayName?: string;
+  supportedThinkingLevels?: { thinkingSuffix?: string; thinkingDisplayName?: string }[];
+}
+
+let modelCache: { at: number; models: ModelOption[] } | undefined;
+
+/**
+ * The models the app offers (its model picker: a model plus a thinking level). The id a message
+ * names is `<model>-<level>` (e.g. gemini-4-neon-low), see antigravityModelId.
+ */
+export async function antigravityModels(hub: AntigravityHub, maxAgeMs = 10 * 60_000, timeoutMs = 15_000): Promise<ModelOption[]> {
+  if (modelCache && Date.now() - modelCache.at < maxAgeMs) return modelCache.models;
+  const status = await hubRpc<{ userStatus?: { cascadeModelConfigData?: { groupedModels?: Record<string, GroupedModel> } } }>(hub, 'GetUserStatus', {}, timeoutMs);
+  const grouped = status.userStatus?.cascadeModelConfigData?.groupedModels ?? {};
+  const models: ModelOption[] = Object.entries(grouped).map(([id, g]) => {
+    const efforts = (g.supportedThinkingLevels ?? []).flatMap((l) =>
+      l.thinkingSuffix ? [{ value: l.thinkingSuffix, label: l.thinkingDisplayName ?? l.thinkingSuffix }] : [],
+    );
+    return { id, label: g.displayName ?? id, ...(efforts.length ? { efforts } : {}) };
+  });
+  modelCache = { at: Date.now(), models };
+  return models;
+}
+
+/** The id `agentapi --model` takes for a model and thinking level. */
+export function antigravityModelId(model: string, effort?: string): string {
+  return effort ? `${model}-${effort}` : model;
+}
+
+/** Splits a used model name ("gemini-4-neon-medium") into a listed model and its level. */
+export function splitAntigravityModel(used: string, models: ModelOption[]): { model: string; effort?: string } {
+  const match = models
+    .filter((m) => used === m.id || used.startsWith(`${m.id}-`))
+    .sort((a, b) => b.id.length - a.id.length)[0];
+  if (!match) return { model: used };
+  const rest = used.slice(match.id.length + 1);
+  const effort = match.efforts?.find((e) => e.value === rest)?.value;
+  return { model: match.id, ...(effort ? { effort } : {}) };
+}
+
+/**
+ * Posts a message with images as the user, the way the app's own composer does (the images are
+ * saved in the conversation's .user_uploaded folder and recorded on the message).
+ */
+export async function sendWithImages(hub: AntigravityHub, conversationId: string, text: string, images: { mimeType: string; data: Buffer }[]): Promise<void> {
+  await hubRpc(
+    hub,
+    'SendUserCascadeMessage',
+    {
+      cascadeId: conversationId,
+      items: text ? [{ text }] : [],
+      media: images.map((image) => ({ mimeType: image.mimeType, inlineData: image.data.toString('base64') })),
+    },
+    60_000,
+  );
 }

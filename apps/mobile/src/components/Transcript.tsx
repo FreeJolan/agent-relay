@@ -81,6 +81,12 @@ const ICON: Record<ToolCategory, LucideIcon> = {
 };
 
 const OUTPUT_LINES = 12;
+const TASK_STATE: Record<string, 'pending' | 'inProgress' | 'completed' | 'deleted'> = {
+  pending: 'pending',
+  in_progress: 'inProgress',
+  completed: 'completed',
+  deleted: 'deleted',
+};
 const USER_FOLD_CHARS = 600;
 const USER_FOLD_LINES = 8;
 
@@ -134,6 +140,20 @@ function toolLabel(item: RunItem, tr: T): { icon: LucideIcon; text: string; mono
     }
     case 'mcp':
       return { icon, text: `${detail.server.replace(/_/g, ' ')} / ${detail.tool.replace(/_/g, ' ')}${detail.arg ? `  ${oneLine(detail.arg, 50)}` : ''}` };
+    case 'task':
+      return {
+        icon: ListChecks,
+        text:
+          detail.op === 'create'
+            ? tr('chat.task.create', { subject: oneLine(detail.subject ?? '', 70) })
+            : detail.op === 'update'
+              ? detail.status
+                ? tr('chat.task.status', { id: detail.taskId ?? '?', status: tr(`chat.task.state.${TASK_STATE[detail.status] ?? 'other'}`) })
+                : tr('chat.task.update', { id: detail.taskId ?? '?' })
+              : detail.op === 'list'
+                ? tr('chat.task.list')
+                : tr('chat.task.get', { id: detail.taskId ?? '?' }),
+      };
   }
   if (category === 'shell' && summary) return { icon, text: summary, mono: true };
   return { icon, text: summary ? `${name}  ${summary}` : name };

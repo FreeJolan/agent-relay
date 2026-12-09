@@ -1,6 +1,6 @@
 import type { LaunchTargets, MacMessage } from '@agent-relay/protocol';
 import { router } from 'expo-router';
-import { Check, FolderGit2, Search } from 'lucide-react-native';
+import { Check, Cpu, FolderGit2, Gauge, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,7 +8,7 @@ import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { relativeTime } from '../format';
 import { useT } from '../i18n';
 import { newClientMsgId, useRelay } from '../relay/RelayProvider';
-import { Sheet } from '../components/Sheet';
+import { ActionSheet, Sheet } from '../components/Sheet';
 import { Button, Group, GroupRow, NavBar, SectionHeader, StateView } from '../components/ui';
 import { haptic } from '../haptics';
 import { radius, space, type, useTheme, type Theme } from '../theme';
@@ -44,6 +44,9 @@ export default function NewTaskScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
+  const [model, setModel] = useState<string | undefined>(undefined);
+  const [effort, setEffort] = useState<string | undefined>(undefined);
+  const [choosing, setChoosing] = useState<'model' | 'effort' | null>(null);
   const { height } = useWindowDimensions();
   const clientMsgId = useRef(newClientMsgId());
 
@@ -86,6 +89,10 @@ export default function NewTaskScreen() {
   const selected = targets?.orca?.workspaces.find((w) => w.id === workspaceId);
   const agAvailable = targets?.antigravity?.available ?? false;
   const canCreate = prompt.trim().length > 0 && !busy && (source === 'antigravity' ? agAvailable : Boolean(agent && workspaceId));
+  // Models for the chosen target; nothing chosen = the agent's own default.
+  const models = (source === 'antigravity' ? targets?.antigravity?.models : targets?.orca?.models?.[agent]) ?? [];
+  const chosen = models.find((m) => m.id === model);
+  const efforts = chosen?.efforts ?? [];
 
   const create = async () => {
     setBusy(true);
@@ -95,6 +102,7 @@ export default function NewTaskScreen() {
       clientMsgId: clientMsgId.current,
       target: source === 'orca' ? { source: 'orca', workspaceId, agent } : { source: 'antigravity' },
       prompt: prompt.trim(),
+      ...(chosen ? { model: chosen.id, ...(effort && efforts.some((e) => e.value === effort) ? { effort } : {}) } : {}),
     });
     setBusy(false);
     if (result.ok) haptic.success();
@@ -129,8 +137,14 @@ export default function NewTaskScreen() {
       {nav}
       <KeyboardAwareScrollView contentContainerStyle={[styles.page, { paddingBottom: 48 + insets.bottom }]} keyboardShouldPersistTaps="handled" bottomOffset={24}>
         <View style={[styles.segments, { backgroundColor: t.raised }]}>
-          <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => setSource('orca')} t={t} />
-          <Segment label="Antigravity" selected={source === 'antigravity'} disabled={!agAvailable} onPress={() => setSource('antigravity')} t={t} />
+          <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => (setSource('orca'), setModel(undefined), setEffort(undefined))} t={t} />
+          <Segment
+            label="Antigravity"
+            selected={source === 'antigravity'}
+            disabled={!agAvailable}
+            onPress={() => (setSource('antigravity'), setModel(undefined), setEffort(undefined))}
+            t={t}
+          />
         </View>
 
         {source === 'orca' && targets.orca ? (
@@ -145,6 +159,8 @@ export default function NewTaskScreen() {
                     onPress={() => {
                       haptic.select();
                       setAgent(a.id);
+                      setModel(undefined);
+                      setEffort(undefined);
                     }}
                     accessibilityRole="radio"
                     accessibilityState={{ checked: active }}
@@ -171,6 +187,18 @@ export default function NewTaskScreen() {
           <Text style={[type.small, styles.note, { color: t.muted }]}>{tr('new.antigravityNote')}</Text>
         )}
 
+        {models.length ? (
+          <>
+            <SectionHeader title={tr('new.model')} flush />
+            <Group style={{ marginHorizontal: 0 }}>
+              <GroupRow icon={Cpu} title={chosen?.label ?? tr('new.defaultModel')} {...(chosen?.description ? { subtitle: chosen.description } : {})} onPress={() => setChoosing('model')} />
+              {efforts.length ? (
+                <GroupRow icon={Gauge} title={tr('new.effort')} value={efforts.find((e) => e.value === effort)?.label ?? tr('new.defaultEffort')} onPress={() => setChoosing('effort')} />
+              ) : null}
+            </Group>
+          </>
+        ) : null}
+
         <SectionHeader title={tr('new.prompt')} flush />
         <TextInput
           value={prompt}
@@ -184,6 +212,29 @@ export default function NewTaskScreen() {
         <Button title={tr('new.create')} onPress={() => void create()} disabled={!canCreate} busy={busy} style={{ marginTop: space.lg }} />
       </KeyboardAwareScrollView>
 
+      <ActionSheet
+        visible={choosing === 'model'}
+        onClose={() => setChoosing(null)}
+        title={tr('new.model')}
+        actions={[
+          { title: tr('new.defaultModel'), selected: !chosen, onPress: () => (setModel(undefined), setEffort(undefined)) },
+          ...models.map((m) => ({
+            title: m.label,
+            ...(m.description ? { description: m.description } : {}),
+            selected: m.id === model,
+            onPress: () => (setModel(m.id), setEffort(undefined)),
+          })),
+        ]}
+      />
+      <ActionSheet
+        visible={choosing === 'effort'}
+        onClose={() => setChoosing(null)}
+        title={tr('new.effort')}
+        actions={[
+          { title: tr('new.defaultEffort'), selected: !effort, onPress: () => setEffort(undefined) },
+          ...efforts.map((e) => ({ title: e.label, selected: e.value === effort, onPress: () => setEffort(e.value) })),
+        ]}
+      />
       <Sheet visible={picking} onClose={() => setPicking(false)} title={tr('new.workspace')}>
         <View style={[styles.search, { backgroundColor: t.card, marginHorizontal: space.lg }]}>
           <Search size={16} color={t.muted} />
