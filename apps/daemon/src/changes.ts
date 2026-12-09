@@ -10,14 +10,13 @@
  * the phone can never read arbitrary files.
  */
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { open, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { SessionChanges } from '@agent-relay/protocol';
 import { LocalizedError, m, type Text } from './i18n';
+import { toPhoneImage } from './images';
 
 /** SessionChanges whose 'none' reason is rendered in the reader's language by the service. */
 export type ChangesResult = Exclude<SessionChanges, { kind: 'none' }> | { kind: 'none'; reason: Text };
@@ -165,22 +164,9 @@ export function isImagePath(path: string): boolean {
   return IMAGE.test(path);
 }
 
-/** Downscales a screenshot for the phone (max 1080 px JPEG) and returns a data URL. */
-async function imageDataUrl(path: string): Promise<string> {
-  const out = join(tmpdir(), `agent-relay-${randomBytes(6).toString('hex')}.jpg`);
-  try {
-    await execFileAsync('/usr/bin/sips', ['-Z', '1080', '-s', 'format', 'jpeg', '-s', 'formatOptions', '70', path, '--out', out], {
-      timeout: 20_000,
-    });
-    return `data:image/jpeg;base64,${(await readFile(out)).toString('base64')}`;
-  } finally {
-    await rm(out, { force: true });
-  }
-}
-
 export async function readArtifact(dir: string, name: string): Promise<{ text: string; truncated: boolean; image?: true }> {
   const listing = antigravityArtifacts(dir);
   if (listing.kind !== 'artifacts' || !listing.files.some((f) => f.path === name)) throw new LocalizedError(m('changes.noSuchArtifact'));
-  if (isImagePath(name)) return { text: await imageDataUrl(join(dir, name)), truncated: false, image: true };
+  if (isImagePath(name)) return { text: (await toPhoneImage({ file: join(dir, name) }, 1080)).dataUrl, truncated: false, image: true };
   return readCapped(join(dir, name));
 }

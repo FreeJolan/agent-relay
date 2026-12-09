@@ -86,7 +86,17 @@ export class SessionStore {
         const existing = this.histories.get(message.sessionId);
         const stable = message.stable === true;
         const hasMore = message.hasMore === true;
-        if (message.before !== undefined) {
+        if (message.from !== undefined) {
+          // A delta: replaces what we hold from `from` on. Without a base to merge into, take it as is
+          // (older events can still be paged in).
+          const kept = existing?.stable ? existing.events.filter((e) => e.seq < message.from!) : [];
+          this.histories.set(message.sessionId, {
+            events: [...kept, ...message.events],
+            receivedAt: now,
+            hasMore: existing?.stable ? existing.hasMore : true,
+            stable: true,
+          });
+        } else if (message.before !== undefined) {
           // An older page: prepend what is older than what we hold.
           if (!existing?.stable || !stable) return { resync: false };
           const oldest = existing.events[0]?.seq ?? Number.POSITIVE_INFINITY;
