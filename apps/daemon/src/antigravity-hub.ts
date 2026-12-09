@@ -80,9 +80,9 @@ let modelCache: { at: number; models: ModelOption[] } | undefined;
  * The models the app offers (its model picker: a model plus a thinking level). The id a message
  * names is `<model>-<level>` (e.g. gemini-4-neon-low), see antigravityModelId.
  */
-export async function antigravityModels(hub: AntigravityHub, maxAgeMs = 10 * 60_000): Promise<ModelOption[]> {
+export async function antigravityModels(hub: AntigravityHub, maxAgeMs = 10 * 60_000, timeoutMs = 15_000): Promise<ModelOption[]> {
   if (modelCache && Date.now() - modelCache.at < maxAgeMs) return modelCache.models;
-  const status = await hubRpc<{ userStatus?: { cascadeModelConfigData?: { groupedModels?: Record<string, GroupedModel> } } }>(hub, 'GetUserStatus', {});
+  const status = await hubRpc<{ userStatus?: { cascadeModelConfigData?: { groupedModels?: Record<string, GroupedModel> } } }>(hub, 'GetUserStatus', {}, timeoutMs);
   const grouped = status.userStatus?.cascadeModelConfigData?.groupedModels ?? {};
   const models: ModelOption[] = Object.entries(grouped).map(([id, g]) => {
     const efforts = (g.supportedThinkingLevels ?? []).flatMap((l) =>

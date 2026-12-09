@@ -1,6 +1,6 @@
-import type { LucideIcon } from 'lucide-react-native';
+import { Check, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useState, type ReactNode } from 'react';
-import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { haptic } from '../haptics';
 import { radius, space, type, useTheme } from '../theme';
@@ -58,8 +58,10 @@ export interface SheetAction {
 /** A sheet of actions; it closes before the action runs. */
 export function ActionSheet({ visible, onClose, title, actions }: { visible: boolean; onClose: () => void; title?: string; actions: SheetAction[] }) {
   const t = useTheme();
+  const { height } = useWindowDimensions();
   return (
     <Sheet visible={visible} onClose={onClose} title={title}>
+      <ScrollView style={{ maxHeight: height * 0.65 }} bounces={false}>
       <View style={[styles.group, { backgroundColor: t.card }]}>
         {actions.map((action, i) => {
           const Icon = action.icon;
@@ -81,10 +83,12 @@ export function ActionSheet({ visible, onClose, title, actions }: { visible: boo
                 <Text style={[type.body, { color, fontWeight: action.selected ? '600' : '400' }]}>{action.title}</Text>
                 {action.description ? <Text style={[type.small, { color: t.muted }]}>{action.description}</Text> : null}
               </View>
+              {action.selected ? <Check size={18} color={t.accent} strokeWidth={2.4} /> : null}
             </Pressable>
           );
         })}
       </View>
+      </ScrollView>
     </Sheet>
   );
 }

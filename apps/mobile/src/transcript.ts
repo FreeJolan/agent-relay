@@ -56,7 +56,7 @@ const SHELL = new Set(['Bash', 'run_command', 'shell', 'exec_command', 'local_sh
 const EDIT = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'apply_patch']);
 const WEB = new Set(['WebSearch', 'WebFetch', 'search_web', 'read_url_content', 'webview_browser', 'web_search']);
 const AGENT = new Set(['Task', 'Agent', 'invoke_subagent', 'browser_subagent', 'SendMessage']);
-const TODOS = new Set(['TodoWrite', 'update_steps']);
+const TODOS = new Set(['TodoWrite', 'update_steps', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet']);
 const ASK = new Set(['AskUserQuestion', 'ask_question']);
 const PLAN = new Set(['ExitPlanMode']);
 
@@ -75,6 +75,7 @@ export function toolCategory(name: string, detail?: ToolDetail): ToolCategory {
     case 'agent':
       return 'agent';
     case 'todos':
+    case 'task':
       return 'todos';
     case 'mcp':
       return 'mcp';

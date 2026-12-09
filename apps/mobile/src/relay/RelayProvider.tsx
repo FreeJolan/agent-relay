@@ -19,16 +19,21 @@ const ACTION_TIMEOUT_MS = 35_000;
 export interface ActionResult {
   ok: boolean;
   error?: string;
-  /** send_message: 'user' or 'system' delivery. */
+  /** send_message: 'user' or 'system' delivery. stop_session: 'interrupted' when the turn was cut off. */
   detail?: string;
 }
 
 /** Request payloads without reqId (the provider assigns it). */
 type WithoutReqId<T> = T extends unknown ? Omit<T, 'reqId'> : never;
 type ActionRequest = WithoutReqId<
-  Extract<PhoneRequest, { type: 'send_message' | 'answer' | 'decide' | 'create_session' | 'stop_session' }>
+  Extract<
+    PhoneRequest,
+    { type: 'send_message' | 'answer' | 'decide' | 'create_session' | 'stop_session' | 'upload_image' | 'compact_session' | 'rename_session' }
+  >
 >;
-type QueryRequest = WithoutReqId<Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' | 'read_image' }>>;
+type QueryRequest = WithoutReqId<
+  Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' | 'read_image' | 'session_options' | 'set_session_option' }>
+>;
 /** Replies that carry the request's reqId. */
 type Reply = Extract<MacMessage, { reqId?: string }>;
 
@@ -51,8 +56,8 @@ interface RelayContextValue {
   readSession(sessionId: string, limit?: number): boolean;
   /** Ask for the page before the oldest event held. False if there is nothing to ask for. */
   loadOlder(sessionId: string): boolean;
-  /** send_message / answer / decide; resolves with the Mac's verdict. Safe to retry a send with the same clientMsgId. */
-  act(request: ActionRequest): Promise<ActionResult>;
+  /** send_message / answer / decide…; resolves with the Mac's verdict. Safe to retry a send with the same clientMsgId. */
+  act(request: ActionRequest, timeoutMs?: number): Promise<ActionResult>;
   /** list_targets / session_changes / read_change: resolves with the reply, or throws with a readable message. */
   query(request: QueryRequest): Promise<Reply>;
 }
@@ -164,13 +169,13 @@ export function RelayProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const act = useCallback((request: ActionRequest): Promise<ActionResult> => {
+  const act = useCallback((request: ActionRequest, timeoutMs = ACTION_TIMEOUT_MS): Promise<ActionResult> => {
     const reqId = `act-${newClientMsgId()}`;
     return new Promise<ActionResult>((resolve) => {
       const timer = setTimeout(() => {
         waiters.current.delete(reqId);
         resolve({ ok: false, error: tRef.current('relay.actionTimeout') });
-      }, ACTION_TIMEOUT_MS);
+      }, timeoutMs);
       waiters.current.set(reqId, (m) => {
         clearTimeout(timer);
         waiters.current.delete(reqId);

@@ -1,22 +1,23 @@
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
-import { ArrowDown, Copy, Ellipsis, Files, GitCompareArrows, RefreshCw } from 'lucide-react-native';
+import { ArrowDown, Copy, Ellipsis, Files, GitCompareArrows, Minimize2, Pencil, RefreshCw } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { KeyboardAvoidingView, KeyboardController } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { artifactRelativePath } from '../../artifact-path';
 import { Composer } from '../../components/Composer';
 import { MarkdownLinkContext, MarkdownSessionContext } from '../../components/Markdown';
 import { PendingCard } from '../../components/PendingCard';
-import { ActionSheet } from '../../components/Sheet';
+import { ActionSheet, Sheet } from '../../components/Sheet';
 import { StatusDot } from '../../components/SessionRow';
 import { useToast } from '../../components/Toast';
 import { previousTodoLists, TranscriptContext, TranscriptRow, type TranscriptInfo } from '../../components/Transcript';
-import { IconButton, NavBar, StateView } from '../../components/ui';
+import { Button, IconButton, NavBar, StateView } from '../../components/ui';
 import { agentName, statusLabel } from '../../format';
 import { useT } from '../../i18n';
 import { useHistory, useNow, useRelay, useSession } from '../../relay/RelayProvider';
+import { useSessionOptions } from '../../relay/session-options';
 import { radius, space, type, useTheme } from '../../theme';
 import { buildRows, keyEvents, type Row } from '../../transcript';
 
@@ -31,6 +32,10 @@ export default function SessionScreen() {
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<Row>>(null);
   const [menu, setMenu] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const { act } = useRelay();
+  const { options, set: setOption } = useSessionOptions(id, Boolean(session?.canSend));
+  const modelLabel = options?.models?.find((m) => m.id === options.model)?.label ?? options?.model;
   const now = useNow(10_000);
 
   // Antigravity replies link the documents they wrote by absolute path; open those that are this
@@ -130,7 +135,7 @@ export default function SessionScreen() {
     <View style={styles.subtitle}>
       <StatusDot session={session} />
       <Text style={[type.navSubtitle, { color: t.muted, flexShrink: 1 }]} numberOfLines={1}>
-        {[agentName(session), session.project, statusLabel(session.status, tr)].filter(Boolean).join(' · ')}
+        {[agentName(session), modelLabel, session.project, statusLabel(session.status, tr)].filter(Boolean).join(' · ')}
       </Text>
     </View>
   ) : undefined;
@@ -223,7 +228,7 @@ export default function SessionScreen() {
           <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.desktopOnly')}</Text>
         ) : null}
         {session?.canSend ? (
-          <Composer session={session} bottomInset={insets.bottom} />
+          <Composer session={session} bottomInset={insets.bottom} options={options} setOption={setOption} />
         ) : (
           <View style={[styles.readOnly, { borderColor: t.line, paddingBottom: space.md + insets.bottom }]}>
             <Text style={[type.small, { color: t.muted, textAlign: 'center' }]}>
@@ -246,6 +251,22 @@ export default function SessionScreen() {
           ...(session && !session.noHistory
             ? [{ icon: session.source === 'antigravity' ? Files : GitCompareArrows, title: changesLabel, onPress: () => router.push({ pathname: '/changes/[id]', params: { id } }) }]
             : []),
+          ...(options?.rename ? [{ icon: Pencil, title: tr('session.rename'), onPress: () => setTimeout(() => setRenaming(session?.title ?? ''), 300) }] : []),
+          ...(options?.compact
+            ? [
+                {
+                  icon: Minimize2,
+                  title: tr('session.compact'),
+                  description: tr('composer.compactDescription'),
+                  onPress: () => {
+                    toast(tr('composer.compacting'));
+                    void act({ type: 'compact_session', sessionId: id }, 200_000).then((r) =>
+                      r.ok ? toast(tr('composer.compacted')) : toast(r.error ?? tr('composer.sendFailed'), 'error'),
+                    );
+                  },
+                },
+              ]
+            : []),
           { icon: RefreshCw, title: tr('session.refresh'), onPress: () => void readSession(id) },
           {
             icon: Copy,
@@ -257,11 +278,36 @@ export default function SessionScreen() {
           },
         ]}
       />
+      <Sheet visible={renaming !== null} onClose={() => setRenaming(null)} title={tr('session.rename')}>
+        <View style={styles.renameBox}>
+          <TextInput
+            value={renaming ?? ''}
+            onChangeText={setRenaming}
+            autoFocus
+            maxLength={200}
+            selectTextOnFocus
+            style={[styles.renameInput, { color: t.text, backgroundColor: t.card }]}
+          />
+          <Button
+            title={tr('common.save')}
+            disabled={!renaming?.trim()}
+            onPress={() => {
+              const name = renaming?.trim() ?? '';
+              setRenaming(null);
+              void act({ type: 'rename_session', sessionId: id, name }).then((r) =>
+                r.ok ? toast(tr('session.renamed')) : toast(r.error ?? tr('composer.sendFailed'), 'error'),
+              );
+            }}
+          />
+        </View>
+      </Sheet>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  renameBox: { paddingHorizontal: space.lg, gap: space.md },
+  renameInput: { fontSize: 16, borderRadius: radius.control, paddingHorizontal: space.md, paddingVertical: 12 },
   subtitle: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' },
   older: { alignItems: 'center', paddingVertical: space.lg, textAlign: 'center' },
   jump: {

@@ -31,7 +31,11 @@
       "versionCode": 700,
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
-        "android.permission.WRITE_EXTERNAL_STORAGE"
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "web": {
@@ -45,12 +49,20 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Used to scan the pairing QR code shown on your Mac.",
+          "cameraPermission": "Used to scan the pairing QR code shown on your Mac, and to take photos you send to an agent.",
           "microphonePermission": false,
           "recordAudioAndroid": false
         }
       ],
-      "expo-localization"
+      "expo-localization",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Lets you pick images to send to an agent on your Mac.",
+          "cameraPermission": "Used to scan the pairing QR code shown on your Mac, and to take photos you send to an agent.",
+          "microphonePermission": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

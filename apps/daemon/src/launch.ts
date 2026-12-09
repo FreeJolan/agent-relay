@@ -15,11 +15,11 @@ const LANGUAGE_SERVER = '/Applications/Antigravity.app/Contents/Resources/bin/la
 const MAX_WORKSPACES = 40;
 const CACHE_MS = 60_000;
 
-async function orca<T>(args: string[]): Promise<T> {
+async function orca<T>(args: string[], timeout = 60_000): Promise<T> {
   const { ORCA_ENVIRONMENT: _env, ORCA_PAIRING_CODE: _code, ...env } = process.env;
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync(ORCA_CLI, [...args, '--json'], { timeout: 60_000, maxBuffer: 16 * 1024 * 1024, env }));
+    ({ stdout } = await execFileAsync(ORCA_CLI, [...args, '--json'], { timeout, maxBuffer: 16 * 1024 * 1024, env }));
   } catch (err) {
     stdout = (err as { stdout?: string }).stdout ?? '';
     if (!stdout) throw err;
@@ -82,7 +82,8 @@ export async function listTargets(force = false): Promise<LaunchTargets> {
         .filter((a) => a.id === 'claude')
         .map(async (a) => {
           try {
-            const listed = await orca<{ models?: OrcaListedModel[] }>(['agent', 'models', '--agent', a.id]);
+            // A slow listing (the provider's first model query) must not hold up the screen.
+            const listed = await orca<{ models?: OrcaListedModel[] }>(['agent', 'models', '--agent', a.id], 10_000);
             const options = (listed.models ?? []).map(toModelOption).filter((o): o is ModelOption => o !== undefined);
             if (options.length) models[a.id] = options;
           } catch {
@@ -96,7 +97,7 @@ export async function listTargets(force = false): Promise<LaunchTargets> {
   targets.antigravity = { available: Boolean(hub) };
   if (hub) {
     try {
-      const models = await antigravityModels(hub);
+      const models = await antigravityModels(hub, undefined, 6_000);
       if (models.length) targets.antigravity.models = models;
     } catch {
       // not signed in, or offline
