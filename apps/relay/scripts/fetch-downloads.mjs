@@ -11,6 +11,7 @@ import { createReadStream, existsSync, mkdirSync, readdirSync, rmSync, statSync,
 import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readChangelogs, releaseNotes } from '../../../scripts/changelog.mjs';
 
 const DL = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'dl');
 const repo = process.env.AGENT_RELAY_REPO || process.env.GITHUB_REPOSITORY || 'FreeJolan/agent-relay';
@@ -54,12 +55,17 @@ const sha256 = await new Promise((resolve, reject) => {
     .on('error', reject);
 });
 
+// What changed in this and earlier releases, in both languages, so the app can show it before an
+// update (from CHANGELOG.md / CHANGELOG.zh-CN.md; never newer than the release being served).
+const releases = releaseNotes(readChangelogs(), { upTo: version });
+
 const manifest = {
   version,
   publishedAt: release.published_at,
   notesUrl: release.html_url,
+  ...(releases.length ? { releases } : {}),
   android: { url: `${site}/dl/${asset.name}`, size: asset.size, sha256 },
   ...(process.env.AGENT_RELAY_IOS_URL ? { ios: { url: process.env.AGENT_RELAY_IOS_URL } } : {}),
 };
 writeFileSync(join(DL, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');
-console.log(`dl/latest.json: ${version}, ${asset.name}, sha256 ${sha256.slice(0, 12)}…`);
+console.log(`dl/latest.json: ${version}, ${asset.name}, sha256 ${sha256.slice(0, 12)}…, notes for ${releases.length} releases`);

@@ -75,8 +75,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum agent-relay-*.apk > SHA256SUMS.txt)
+          # The notes from CHANGELOG.md, then GitHub's list of merged pull requests.
+          node scripts/changelog.mjs "$GITHUB_REF_NAME" en > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" dist/agent-relay-*.apk dist/SHA256SUMS.txt \
-            --title "Agent Relay ${GITHUB_REF_NAME#v}" --generate-notes --verify-tag
+            --title "Agent Relay ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --verify-tag
 
   deploy:
     needs: publish

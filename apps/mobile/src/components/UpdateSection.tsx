@@ -1,11 +1,16 @@
 import { router } from 'expo-router';
 import { ActivityIndicator, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { relativeTime } from '../format';
-import { useT, type T } from '../i18n';
+import { useI18n, useT, type T } from '../i18n';
 import { useNow } from '../relay/RelayProvider';
 import { useTheme } from '../theme';
-import { SectionHeader } from './ui';
+import { notesText, releasesBetween, type ReleaseManifest } from '../updates/manifest';
 import { useAppUpdate, type UpdateState } from '../updates/UpdateProvider';
+import { Markdown } from './Markdown';
+import { SectionHeader } from './ui';
+
+/** How many releases' notes fit in the card; the changelog has the rest. */
+const CARD_RELEASES = 3;
 
 function statusText(state: UpdateState, t: T, now: number): string | null {
   switch (state.phase) {
@@ -30,12 +35,35 @@ function statusText(state: UpdateState, t: T, now: number): string | null {
   }
 }
 
+/** What changed between the installed version and `release`, newest first. */
+function PendingNotes({ release, current }: { release: ReleaseManifest; current: string }) {
+  const t = useTheme();
+  const { t: tr, locale } = useI18n();
+  const pending = releasesBetween(release.releases, current, release.version);
+  if (!pending.length) return null;
+  const shown = pending.slice(0, CARD_RELEASES);
+  return (
+    <View style={[styles.notes, { borderColor: t.line }]}>
+      <Text style={[styles.notesTitle, { color: t.muted }]}>{tr('updates.whatsNew')}</Text>
+      {shown.map((r) => (
+        <View key={r.version} style={styles.notesRelease}>
+          {pending.length > 1 ? <Text style={[styles.notesVersion, { color: t.text }]}>{r.version}</Text> : null}
+          <Markdown text={notesText(r, locale)} size="small" />
+        </View>
+      ))}
+      {pending.length > shown.length ? (
+        <Text style={[styles.note, { color: t.muted }]}>{tr('updates.olderInChangelog')}</Text>
+      ) : null}
+    </View>
+  );
+}
+
 /** The "Updates" part of Settings: the state of the last check and what can be done about it. */
 export function UpdateSection() {
   const t = useTheme();
   const tr = useT();
   const now = useNow(30_000);
-  const { supported, state, check, install } = useAppUpdate();
+  const { supported, state, check, install, currentVersion } = useAppUpdate();
   if (!supported) return null;
 
   const release = state.phase === 'available' || state.phase === 'failed' ? state.release : undefined;
@@ -43,6 +71,7 @@ export function UpdateSection() {
   const failed = state.phase === 'failed';
   const busy = state.phase === 'checking' || state.phase === 'downloading';
   const ios = Platform.OS === 'ios';
+  const incoming = state.phase === 'downloading' ? state.release : release;
 
   return (
     <>
@@ -54,6 +83,7 @@ export function UpdateSection() {
             <Text style={[styles.statusText, { color: failed ? t.bad : t.text }]}>{status}</Text>
           </View>
         ) : null}
+        {incoming ? <PendingNotes release={incoming} current={currentVersion} /> : null}
         {ios ? <Text style={[styles.note, { color: t.muted }]}>{tr('updates.iosNote')}</Text> : null}
         {release && !ios ? <Text style={[styles.note, { color: t.muted }]}>{tr('updates.installHint')}</Text> : null}
         <View style={styles.actions}>
@@ -81,32 +111,40 @@ export function UpdateSection() {
               <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.openTestFlight')}</Text>
             </Pressable>
           ) : null}
-          {release?.notesUrl ? (
-            <Pressable onPress={() => void Linking.openURL(release.notesUrl!)} style={styles.link} accessibilityRole="link">
-              <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.notes')}</Text>
-            </Pressable>
-          ) : null}
+          <Pressable onPress={() => router.push('/changelog')} style={styles.link} accessibilityRole="link">
+            <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.changelog')}</Text>
+          </Pressable>
         </View>
       </View>
     </>
   );
 }
 
-/** A one-line note above the session list when a newer version can be installed. */
+/**
+ * A one-line note above the session list: a newer version can be installed, or this one was just
+ * installed and has notes to show.
+ */
 export function UpdateBanner() {
   const t = useTheme();
   const tr = useT();
-  const { banner, dismissBanner } = useAppUpdate();
-  if (!banner) return null;
+  const { banner, dismissBanner, whatsNew, dismissWhatsNew, currentVersion } = useAppUpdate();
+  if (!banner && !whatsNew) return null;
+  const text = banner ? tr('updates.banner', { version: banner.version }) : tr('updates.updated', { version: currentVersion });
+  const action = banner ? tr('updates.bannerAction') : tr('updates.updatedAction');
+  const open = () => {
+    if (banner) return router.push('/settings');
+    router.push({ pathname: '/changelog', params: { since: whatsNew! } });
+    dismissWhatsNew();
+  };
   return (
     <View style={[styles.banner, { backgroundColor: t.card }]}>
-      <Pressable onPress={() => router.push('/settings')} style={styles.bannerMain} accessibilityRole="button">
+      <Pressable onPress={open} style={styles.bannerMain} accessibilityRole="button">
         <Text style={[styles.bannerText, { color: t.text }]} numberOfLines={1}>
-          {tr('updates.banner', { version: banner.version })}
+          {text}
         </Text>
-        <Text style={{ color: t.accent, fontSize: 14 }}>{tr('updates.bannerAction')}</Text>
+        <Text style={{ color: t.accent, fontSize: 14 }}>{action}</Text>
       </Pressable>
-      <Pressable onPress={dismissBanner} hitSlop={10} accessibilityRole="button" accessibilityLabel={tr('updates.dismiss')}>
+      <Pressable onPress={banner ? dismissBanner : dismissWhatsNew} hitSlop={10} accessibilityRole="button" accessibilityLabel={tr('updates.dismiss')}>
         <Text style={{ color: t.faint, fontSize: 16 }}>×</Text>
       </Pressable>
     </View>
@@ -118,6 +156,10 @@ const styles = StyleSheet.create({
   status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusText: { fontSize: 15, flexShrink: 1 },
   note: { fontSize: 13, lineHeight: 18 },
+  notes: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 10, gap: 8 },
+  notesTitle: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
+  notesRelease: { gap: 4 },
+  notesVersion: { fontSize: 14, lineHeight: 19, fontWeight: '700' },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16 },
   action: { height: 40, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   primaryText: { fontSize: 15, fontWeight: '600' },

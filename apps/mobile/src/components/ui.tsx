@@ -3,7 +3,7 @@
  * Every screen draws its own NavBar (the native header is hidden) so titles can carry a subtitle and
  * the bar looks the same on iOS and Android.
  */
-import { router } from 'expo-router';
+import { router, useNavigation } from 'expo-router';
 import { ChevronLeft, ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
@@ -76,10 +76,13 @@ export function NavBar({
   const t = useTheme();
   const tr = useT();
   const insets = useSafeAreaInsets();
+  // Ask this screen's own navigator: on the first render of a pushed screen the global router state
+  // may not include it yet, and nothing re-renders the bar once it does.
+  const canGoBack = useNavigation().canGoBack();
   const leading =
     left !== undefined ? (
       left
-    ) : router.canGoBack() ? (
+    ) : canGoBack ? (
       <IconButton icon={modal ? X : ChevronLeft} label={modal ? tr('common.close') : tr('common.back')} onPress={() => router.back()} tone="plain" />
     ) : null;
   const titleBlock = (

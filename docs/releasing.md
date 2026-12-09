@@ -4,13 +4,15 @@ The app and the daemon share one version (`node scripts/version.mjs` prints it).
 
 ## Cutting a release
 
-1. Open a pull request that sets the version:
+1. Open a pull request that sets the version and says what changed:
 
    ```sh
    node scripts/version.mjs 0.7.0     # app.json version and versionCode, apps/daemon/src/version.ts
    ```
 
    Android's `versionCode` is derived from the version (0.7.0 → 700), so minor and patch stay below 100.
+
+   Add a `## 0.7.0 — <date>` section to both [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.zh-CN.md](../CHANGELOG.zh-CN.md): a few lines for people using the app, in Markdown. The app shows them before an update and in Settings → Updates → Changelog, and the GitHub release starts with the English ones. The release fails if either file lacks the section.
 
 2. Merge it once CI is green, then tag the merge commit:
 
@@ -21,9 +23,9 @@ The app and the daemon share one version (`node scripts/version.mjs` prints it).
 
 3. The **Release** workflow then:
 
-   - runs the checks and confirms the tag matches the version in the code;
-   - builds and signs the Android APK and publishes a GitHub release with it, its SHA-256, and notes generated from the merged pull requests;
-   - redeploys the relay with the new download: `https://agent-relay.site/dl/agent-relay-<version>.apk` and the manifest the app checks, `https://agent-relay.site/dl/latest.json`;
+   - runs the checks and confirms the tag matches the version in the code and both changelogs have notes for it;
+   - builds and signs the Android APK and publishes a GitHub release with it, its SHA-256, the changelog's notes and the list of merged pull requests;
+   - redeploys the relay with the new download: `https://agent-relay.site/dl/agent-relay-<version>.apk` and the manifest the app checks, `https://agent-relay.site/dl/latest.json`, which also carries the notes of the last 12 releases in both languages;
    - builds the iOS app on EAS and submits it to TestFlight.
 
 Installed Android apps notice the release within a few hours (or at once from Settings → Updates) and offer to install it. TestFlight delivers the iOS build to testers once Apple has processed it (usually 10 to 30 minutes).
@@ -37,6 +39,7 @@ If something fails after the GitHub release exists, fix it and run **Deploy rela
 | Where it is installed from | The APK from agent-relay.site or GitHub Releases | TestFlight |
 | How the app learns about a release | Checks `dl/latest.json` on launch and every 6 hours, or when asked | The same check; TestFlight also notifies testers |
 | How it is installed | The app downloads the APK, checks its SHA-256 and opens Android's installer; Android refuses an APK signed with a different key | Opens TestFlight |
+| What's new | Settings → Updates shows the notes of every release since the installed one before you install; after an update the session list offers a look at them | The same, once a release is offered; the changelog is always in Settings |
 
 Some Android vendors add their own checks before installing an app from outside their store (Huawei, for example, asks for the phone's account password); the app hands the APK to the system installer and the rest is up to the phone.
 
@@ -70,7 +73,8 @@ Everything CI does also works locally, which helps when CI is down:
 ```sh
 # Android: signs with ~/.agent-relay/android/release.jks unless ANDROID_KEYSTORE is set
 apps/mobile/scripts/build-android.sh
-gh release create v0.7.0 apps/mobile/dist/agent-relay-0.7.0.apk --generate-notes
+node scripts/changelog.mjs 0.7.0 > /tmp/notes.md
+gh release create v0.7.0 apps/mobile/dist/agent-relay-0.7.0.apk --notes-file /tmp/notes.md --generate-notes
 npm run relay:deploy                     # needs `vercel link` in apps/relay
 
 # iOS: with the variables above exported (and the key at EXPO_ASC_API_KEY_PATH)

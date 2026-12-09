@@ -1,0 +1,49 @@
+# Changelog
+
+What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
+
+## 0.8.1 — 2026-12-09
+
+- **What's new, in the app**: when an update is available, Settings shows what changed since your version, and Settings → Updates → Changelog lists every release. After an update, the home screen offers a look at what's new.
+- The back button shows as soon as Settings, the self-check and other pages open (it sometimes appeared only seconds later, or not at all).
+
+## 0.8.0 — 2026-12-09
+
+- **Send images** from your photos or the camera, up to six per message, to Claude in Orca and to Antigravity.
+- **Pick the model** of a conversation, and the effort or thinking level, from chips under the message box. Plan mode for Orca chats.
+- **Slash commands and skills**: typing `/` suggests the agent's commands; the + menu lists them all.
+- **/compact and Rename** in the conversation menu.
+- **Stop** now interrupts an Orca chat the way Orca's own Stop button does.
+- **New task** can start with a chosen model.
+- History shows images pasted into Codex threads, Claude's task tools, and Antigravity's reasoning and model.
+- Screens no longer scroll under Android's navigation bar.
+
+## 0.7.0 — 2026-12-09
+
+- **Redesigned app**: conversations look like Orca's desktop chat. A finished turn folds into "Worked for 1m 3s" with the answer and changed files below; tool calls are grouped into one line you can open; reasoning, diffs and task lists show where they happened.
+- **Images**: images you pasted, screenshots a tool took and images in replies show inline and open full screen.
+- New look throughout: a message box with send and stop, bottom sheets, light and dark themes.
+
+## 0.6.4 — 2026-12-08
+
+- iPhone: updates come from TestFlight, so the app no longer offers one before TestFlight has it.
+- A failed update check is retried the next time the app opens.
+
+## 0.6.3 — 2026-12-08
+
+- Android updates download in pieces and continue where they stopped after a dropped connection; the browser is offered as a fallback.
+
+## 0.6.2 — 2026-12-08
+
+- Antigravity: new conversations show up right away, artifact links in replies open on the phone, and task lists show their checkboxes.
+- After the Mac removes this phone, every screen returns to pairing.
+- The Mac's command line speaks Chinese when the terminal does.
+
+## 0.6.1 — 2026-12-08
+
+- Plans to approve are shown as formatted text.
+- Dates follow the app's language.
+
+## 0.6.0 — 2026-12-08
+
+- First open-source release: watch and drive Claude Code in Orca chats and Antigravity from your phone, answer their questions, approve plans, start new tasks, stop runs and review changes; Codex threads read-only. End-to-end encrypted through a relay you host.
