@@ -8,10 +8,12 @@
  *
  * Sending is not built: `codex queue` plus an app-server that loads the thread would work (see README).
  */
-import { existsSync, openSync, readdirSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import type { Session, SessionEvent } from '@agent-relay/protocol';
+import { createInterface } from 'node:readline';
+import type { ImageRef, Session, SessionEvent } from '@agent-relay/protocol';
+import type { ImageSource } from '../images';
 import { LocalizedError, m, render, type Locale } from '../i18n';
 import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
@@ -116,7 +118,13 @@ export function rolloutToEvents(sessionId: string, lines: { seq: number; line: R
       if (p.type === 'message' && p.role === 'user') {
         const typed = texts(p.content, 'input_text').filter((t) => !INJECTED.test(t));
         const text = clip(decodeEntities(typed.join('\n')), MAX_EVENT_TEXT);
-        if (text) events.push({ ...base, kind: 'user_msg', text });
+        // Pasted images are data URLs in the message: `<line>.<content index>`.
+        const images = Array.isArray(p.content)
+          ? (p.content as { type?: string; image_url?: unknown }[]).flatMap((c, i) =>
+              c?.type === 'input_image' && typeof c.image_url === 'string' && c.image_url.startsWith('data:image/') ? [{ id: `${seq}.${i}` }] : [],
+            )
+          : [];
+        if (text || images.length) events.push({ ...base, kind: 'user_msg', ...(text ? { text } : {}), ...(images.length ? { images } : {}) });
       } else if (p.type === 'message' && p.role === 'assistant') {
         const text = clip(texts(p.content, 'output_text').join('\n'), MAX_EVENT_TEXT);
         if (text) events.push({ ...base, kind: 'assistant_msg', text });
@@ -305,6 +313,27 @@ export class CodexAdapter implements Adapter {
     }
     this.shown = shown;
     return sessions;
+  }
+
+  /** The image behind an `EventImage.id` (`<line>.<content index>`) of a thread. */
+  async imageSource(nativeId: string, ref: ImageRef): Promise<ImageSource> {
+    const path = this.rolloutPath(nativeId);
+    const match = 'id' in ref ? /^(\d+)\.(\d+)$/.exec(ref.id) : null;
+    if (!path || !match) throw new LocalizedError(m('error.imageNotFound'));
+    const lineNo = Number(match[1]);
+    const lines = createInterface({ input: createReadStream(path, { encoding: 'utf8' }), crlfDelay: Infinity });
+    let n = 0;
+    for await (const raw of lines) {
+      if (n++ !== lineNo) continue;
+      lines.close();
+      const content = (JSON.parse(raw) as RolloutLine).payload?.content;
+      const item = Array.isArray(content) ? (content[Number(match[2])] as { type?: string; image_url?: unknown } | undefined) : undefined;
+      const url = item?.type === 'input_image' && typeof item.image_url === 'string' ? item.image_url : '';
+      const data = /^data:(image\/[a-z+.-]+);base64,(.*)$/s.exec(url);
+      if (!data) break;
+      return { data: Buffer.from(data[2]!, 'base64'), mediaType: data[1]! };
+    }
+    throw new LocalizedError(m('error.imageNotFound'));
   }
 
   async readSession(nativeId: string, { limit, before, locale }: ReadOptions): Promise<HistoryPage> {

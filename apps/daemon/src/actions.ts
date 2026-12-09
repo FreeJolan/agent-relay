@@ -7,7 +7,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { agentapiEnv, antigravityHub } from './antigravity-hub';
+import { agentapiEnv, antigravityHub, sendWithImages } from './antigravity-hub';
 import { homeDir } from './config';
 import { m, type Text } from './i18n';
 
@@ -87,7 +87,7 @@ function postJson(port: number, token: string, path: string, body: unknown): Pro
 }
 
 /** Through the agent-relay sidecar: recorded as the user's own message. */
-async function sendViaSidecar(conversationId: string, text: string): Promise<SendResult | undefined> {
+async function sendViaSidecar(conversationId: string, text: string, model?: string): Promise<SendResult | undefined> {
   const path = join(homeDir, 'antigravity-bridge.json');
   if (!existsSync(path)) return undefined;
   let state: { port: number; token: string };
@@ -97,7 +97,7 @@ async function sendViaSidecar(conversationId: string, text: string): Promise<Sen
     return undefined;
   }
   try {
-    const { status, json } = await postJson(state.port, state.token, '/v1/send', { conversationId, text });
+    const { status, json } = await postJson(state.port, state.token, '/v1/send', { conversationId, text, ...(model ? { model } : {}) });
     if (status === 200 && json.ok) return { ok: true, delivery: 'user' };
     return { ok: false, error: String(json.error ?? `sidecar HTTP ${status}`) };
   } catch {
@@ -121,9 +121,27 @@ async function sendAsSystemMessage(conversationId: string, text: string): Promis
   }
 }
 
-export async function sendToAntigravity(conversationId: string, text: string): Promise<SendResult> {
+/**
+ * `model`: an `agentapi --model` id for this message (needs the sidecar). `images`: sent through
+ * the app's own send call, which records them on the message (the model choice does not apply).
+ */
+export async function sendToAntigravity(
+  conversationId: string,
+  text: string,
+  options: { model?: string; images?: { mimeType: string; data: Buffer }[] } = {},
+): Promise<SendResult> {
   if (!UUID.test(conversationId)) return { ok: false, error: m('error.invalidSessionId') };
-  return (await sendViaSidecar(conversationId, text)) ?? sendAsSystemMessage(conversationId, text);
+  if (options.images?.length) {
+    const hub = antigravityHub();
+    if (!hub) return { ok: false, error: m('error.agNotRunning') };
+    try {
+      await sendWithImages(hub, conversationId, text, options.images);
+      return { ok: true, delivery: 'user' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message.slice(0, 300) : String(err) };
+    }
+  }
+  return (await sendViaSidecar(conversationId, text, options.model)) ?? sendAsSystemMessage(conversationId, text);
 }
 
 // ---------------------------------------------------------------------------

@@ -5,8 +5,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
-import type { LaunchTargets } from '@agent-relay/protocol';
-import { agentapiEnv, antigravityHub } from './antigravity-hub';
+import type { LaunchTargets, ModelOption } from '@agent-relay/protocol';
+import { agentapiEnv, antigravityHub, antigravityModelId, antigravityModels } from './antigravity-hub';
 import { m, type Text } from './i18n';
 
 const execFileAsync = promisify(execFile);
@@ -73,10 +73,62 @@ export async function listTargets(force = false): Promise<LaunchTargets> {
   } catch {
     // Orca not running: no Orca targets.
   }
-  targets.antigravity = { available: Boolean(antigravityHub()) };
+  if (targets.orca) {
+    // Models Orca can list for agents that start as chats (Claude today); a slow or failing
+    // listing just leaves the picker out.
+    const models: Record<string, ModelOption[]> = {};
+    await Promise.all(
+      targets.orca.agents
+        .filter((a) => a.id === 'claude')
+        .map(async (a) => {
+          try {
+            const listed = await orca<{ models?: OrcaListedModel[] }>(['agent', 'models', '--agent', a.id]);
+            const options = (listed.models ?? []).map(toModelOption).filter((o): o is ModelOption => o !== undefined);
+            if (options.length) models[a.id] = options;
+          } catch {
+            // no listing
+          }
+        }),
+    );
+    if (Object.keys(models).length) targets.orca.models = models;
+  }
+  const hub = antigravityHub();
+  targets.antigravity = { available: Boolean(hub) };
+  if (hub) {
+    try {
+      const models = await antigravityModels(hub);
+      if (models.length) targets.antigravity.models = models;
+    } catch {
+      // not signed in, or offline
+    }
+  }
   cache = { at: Date.now(), targets };
   return targets;
 }
+
+interface OrcaListedModel {
+  id?: string;
+  label?: string;
+  description?: string;
+  isDefault?: boolean;
+  efforts?: { value?: string; label?: string }[];
+}
+
+/** Orca's model listing ("Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok") as a ModelOption. */
+export function toModelOption(model: OrcaListedModel): ModelOption | undefined {
+  if (!model.id) return undefined;
+  const efforts = (model.efforts ?? []).flatMap((e) => (e.value ? [{ value: e.value, label: e.label ?? e.value }] : []));
+  const description = model.description?.split(' · ')[1];
+  return {
+    id: model.id,
+    label: model.label ?? model.id,
+    ...(description ? { description } : {}),
+    ...(efforts.length ? { efforts } : {}),
+    ...(model.isDefault ? { default: true as const } : {}),
+  };
+}
+
+const MODEL_ARG = /^[A-Za-z0-9_.:[\]-]{1,80}$/;
 
 export interface CreateResult {
   ok: boolean;
@@ -84,7 +136,7 @@ export interface CreateResult {
   error?: Text;
 }
 
-export async function createOrcaSession(workspaceId: string, agent: string, prompt: string): Promise<CreateResult> {
+export async function createOrcaSession(workspaceId: string, agent: string, prompt: string, model?: string, effort?: string): Promise<CreateResult> {
   const targets = await listTargets();
   const workspace = targets.orca?.workspaces.find((w) => w.id === workspaceId);
   if (!workspace) return { ok: false, error: m('error.workspaceGone') };
@@ -99,6 +151,7 @@ export async function createOrcaSession(workspaceId: string, agent: string, prom
       `path:${workspace.path}`,
       '--surface',
       'chat',
+      ...(model && MODEL_ARG.test(model) ? ['--model', model, ...(effort && MODEL_ARG.test(effort) ? ['--effort', effort] : [])] : []),
       '--prompt',
       prompt,
     ]);
@@ -109,11 +162,12 @@ export async function createOrcaSession(workspaceId: string, agent: string, prom
   }
 }
 
-export async function createAntigravitySession(prompt: string): Promise<CreateResult> {
+export async function createAntigravitySession(prompt: string, model?: string, effort?: string): Promise<CreateResult> {
   const hub = antigravityHub();
   if (!hub) return { ok: false, error: m('error.agNotRunning') };
+  const modelId = model && MODEL_ARG.test(model) ? antigravityModelId(model, effort && MODEL_ARG.test(effort) ? effort : undefined) : undefined;
   try {
-    const { stdout } = await execFileAsync(LANGUAGE_SERVER, ['agentapi', 'new-conversation', prompt], {
+    const { stdout } = await execFileAsync(LANGUAGE_SERVER, ['agentapi', 'new-conversation', ...(modelId ? [`--model=${modelId}`] : []), prompt], {
       timeout: 60_000,
       env: agentapiEnv(hub),
     });

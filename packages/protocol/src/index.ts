@@ -142,7 +142,9 @@ export type ToolDetail =
   | { kind: 'question'; questions: { question: string; options: string[] }[] }
   | { kind: 'plan'; plan: string }
   | { kind: 'agent'; description: string; agentType?: string }
-  | { kind: 'mcp'; server: string; tool: string; arg?: string };
+  | { kind: 'mcp'; server: string; tool: string; arg?: string }
+  /** Claude's task tools (TaskCreate / TaskUpdate / TaskList / TaskGet). */
+  | { kind: 'task'; op: 'create' | 'update' | 'list' | 'get'; subject?: string; taskId?: string; status?: string };
 
 /**
  * Optional parts of the protocol a phone understands, sent in `hello`. The Mac leaves out what a phone
@@ -165,9 +167,46 @@ export interface LaunchTargets {
     agents: { id: string; name: string; default?: true }[];
     /** Recent, non-archived Orca workspaces (git worktrees and folders). */
     workspaces: { id: string; name: string; repo?: string; branch?: string; path: string; lastActivityAt: number }[];
+    /** Models a new task can use, by agent id (only agents whose models Orca can list). */
+    models?: Record<string, ModelOption[]>;
   };
-  antigravity?: { available: boolean };
+  antigravity?: { available: boolean; models?: ModelOption[] };
 }
+
+/** A model an agent can use, with the reasoning levels it offers. */
+export interface ModelOption {
+  id: string;
+  label: string;
+  /** One line about the model ("Best for everyday, complex tasks"). */
+  description?: string;
+  efforts?: { value: string; label: string }[];
+  default?: true;
+}
+
+/** What the phone can change about a session; only what the agent supports is present. */
+export interface SessionOptions {
+  models?: ModelOption[];
+  /** The model in use (may be missing from `models` when the agent picked one itself). */
+  model?: string;
+  /** The reasoning level in use (a `value` of the model's `efforts`). */
+  effort?: string;
+  /** Plan mode on or off; absent when the agent has none. */
+  plan?: boolean;
+  /** Messages from the phone may carry images. */
+  images?: true;
+  /** Slash commands and skills the agent offers. */
+  commands?: { name: string; description?: string; skill?: true }[];
+  /** The conversation can be compacted from the phone. */
+  compact?: true;
+  /** The session can be renamed from the phone. */
+  rename?: true;
+}
+
+/** Largest image the phone may upload, and how many go with one message. */
+export const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+export const MAX_IMAGES_PER_MESSAGE = 6;
+/** Bytes of image data in one `upload_image` request (base64 in the request is 4/3 of this). */
+export const UPLOAD_CHUNK_BYTES = 192 * 1024;
 
 /** What a session's work changed, for review on the phone. */
 export type SessionChanges =
@@ -270,7 +309,16 @@ export type PhoneRequest =
    * repeated id with the first result instead of sending again.
    * mode 'now' steers a running Orca turn instead of queueing behind it.
    */
-  | { type: 'send_message'; reqId: string; sessionId: string; text: string; mode?: 'queue' | 'now'; clientMsgId: string }
+  | {
+      type: 'send_message';
+      reqId: string;
+      sessionId: string;
+      text: string;
+      mode?: 'queue' | 'now';
+      clientMsgId: string;
+      /** Uploaded images (`upload_image` ids) to send with the text. */
+      images?: string[];
+    }
   /** Answer a pending question: question text -> chosen label(s) (multi-select joined with ", ") or free text. */
   | { type: 'answer'; reqId: string; sessionId: string; pendingId: string; answers: Record<string, string> }
   /** Approve or reject a pending plan / permission. `message` is shown to the agent on reject. */
@@ -283,6 +331,9 @@ export type PhoneRequest =
       clientMsgId: string;
       target: { source: 'orca'; workspaceId: string; agent: string } | { source: 'antigravity' };
       prompt: string;
+      /** A `ModelOption.id` from the targets, and one of its efforts. */
+      model?: string;
+      effort?: string;
     }
   /** Ask the agent to stop its current turn (Orca chats: a steering message). */
   | { type: 'stop_session'; reqId: string; sessionId: string }
@@ -292,7 +343,20 @@ export type PhoneRequest =
   /** The Mac's self-check. `refresh`: run it now instead of returning the last result. */
   | { type: 'health'; reqId: string; refresh?: boolean }
   /** One image of a session, downscaled on the Mac. Answered with `image` or `error`. */
-  | { type: 'read_image'; reqId: string; sessionId: string; image: ImageRef };
+  | { type: 'read_image'; reqId: string; sessionId: string; image: ImageRef }
+  /** What the phone can change about a session. Answered with `session_options`. */
+  | { type: 'session_options'; reqId: string; sessionId: string }
+  /** Changes one session option ('plan': 'true' | 'false'). Answered with `session_options` or `error`. */
+  | { type: 'set_session_option'; reqId: string; sessionId: string; key: 'model' | 'effort' | 'plan'; value: string }
+  /**
+   * A piece of an image for a later message: `data` is base64 of the bytes at `offset` (pieces in
+   * order, at most UPLOAD_CHUNK_BYTES each); `total` is the image's size. Answered with action_result.
+   */
+  | { type: 'upload_image'; reqId: string; uploadId: string; offset: number; total: number; data: string; mimeType: 'image/jpeg' | 'image/png' }
+  /** Compacts the conversation (Claude's /compact). Answered with action_result. */
+  | { type: 'compact_session'; reqId: string; sessionId: string }
+  /** Renames the session. Answered with action_result. */
+  | { type: 'rename_session'; reqId: string; sessionId: string; name: string };
 
 export type MacMessage =
   | {
@@ -335,6 +399,7 @@ export type MacMessage =
   | { type: 'heartbeat_ack'; serverTime: number }
   /** Self-check result: on hello, when the problems change, and as the answer to `health`. */
   | ({ type: 'health'; reqId?: string } & HealthReport)
+  | { type: 'session_options'; reqId?: string; sessionId: string; options: SessionOptions }
   /** Answer to `read_image`: a JPEG data URL (at most MAX_IMAGE_EDGE px on the long side) and its size in px. */
   | { type: 'image'; reqId: string; sessionId: string; dataUrl: string; width: number; height: number }
   | { type: 'error'; reqId?: string; message: string };

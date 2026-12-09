@@ -203,6 +203,22 @@ export function claudeToolDetail(name: string, input: Record<string, unknown> = 
       return questions(input.questions);
     case 'ExitPlanMode':
       return str(input.plan) ? { kind: 'plan', plan: clip(str(input.plan), 20_000)! } : undefined;
+    case 'TaskCreate': {
+      const subject = str(input.subject) ?? str(input.description);
+      return { kind: 'task', op: 'create', ...(subject ? { subject: clip(subject, 300)! } : {}) };
+    }
+    case 'TaskUpdate': {
+      const taskId = str(input.taskId) ?? (typeof input.taskId === 'number' ? String(input.taskId) : undefined);
+      const status = str(input.status);
+      const subject = str(input.subject);
+      return { kind: 'task', op: 'update', ...(taskId ? { taskId: clip(taskId, 40)! } : {}), ...(status ? { status: clip(status, 40)! } : {}), ...(subject ? { subject: clip(subject, 300)! } : {}) };
+    }
+    case 'TaskList':
+      return { kind: 'task', op: 'list' };
+    case 'TaskGet': {
+      const taskId = str(input.taskId) ?? (typeof input.taskId === 'number' ? String(input.taskId) : undefined);
+      return { kind: 'task', op: 'get', ...(taskId ? { taskId: clip(taskId, 40)! } : {}) };
+    }
     default: {
       const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
       if (!mcp) return undefined;
