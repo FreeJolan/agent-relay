@@ -1,10 +1,11 @@
 import type { SessionChanges } from '@agent-relay/protocol';
-import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { relativeTime } from '../../format';
 import { useT, type MessageKey } from '../../i18n';
 import { useRelay, useSession } from '../../relay/RelayProvider';
+import { NavBar } from '../../components/ui';
 import { useTheme } from '../../theme';
 
 const STATUS: Record<string, MessageKey> = {
@@ -58,102 +59,99 @@ export default function ChangesScreen() {
   const isAntigravity = id.startsWith('antigravity:');
 
   return (
-    <ScrollView
-      contentContainerStyle={styles.page}
-      refreshControl={
-        <RefreshControl refreshing={refreshing} onRefresh={refresh} />
-      }
-    >
-      <Stack.Screen options={{ title: isAntigravity ? tr('changes.artifacts') : tr('changes.title') }} />
-      {session ? (
-        <Text style={[styles.sub, { color: t.muted }]} numberOfLines={1}>
-          {session.title}
-        </Text>
-      ) : null}
-      {error ? <Text style={{ color: t.bad }}>{error}</Text> : null}
-      {!changes && !error ? <ActivityIndicator style={{ marginTop: 40 }} /> : null}
-      {changes?.kind === 'none' ? <Text style={[styles.empty, { color: t.muted }]}>{changes.reason}</Text> : null}
+    <View style={{ flex: 1, backgroundColor: t.grouped }}>
+      <NavBar title={isAntigravity ? tr('changes.artifacts') : tr('changes.title')} subtitle={session?.title} background={t.grouped} />
+      <ScrollView
+        contentContainerStyle={styles.page}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={refresh} />
+        }
+      >
+        {error ? <Text style={{ color: t.bad }}>{error}</Text> : null}
+        {!changes && !error ? <ActivityIndicator style={{ marginTop: 40 }} /> : null}
+        {changes?.kind === 'none' ? <Text style={[styles.empty, { color: t.muted }]}>{changes.reason}</Text> : null}
 
-      {changes?.kind === 'git' ? (
-        <>
-          <Text style={[styles.meta, { color: t.muted }]} numberOfLines={2}>
-            {changes.branch ? `${tr('changes.branch', { branch: changes.branch })} · ` : ''}
-            {changes.root}
-          </Text>
-          <Text style={[styles.section, { color: t.muted }]}>
-            {tr('changes.uncommitted')} · {changes.files.length}
-            {changes.truncated ? '+' : ''}
-          </Text>
-          {changes.files.length === 0 ? (
-            <Text style={[styles.empty, { color: t.muted }]}>{tr('changes.clean')}</Text>
-          ) : (
-            <View style={[styles.card, { borderColor: t.line, backgroundColor: t.card }]}>
-              {changes.files.map((f) => (
-              <Pressable key={f.path} onPress={() => open(f.path)} style={[styles.row, { borderColor: t.line }]}>
-                <Text style={[styles.badge, { color: f.status === 'deleted' ? t.bad : f.status === 'modified' ? t.warn : t.ok }]}>
-                  {statusText(f.status)}
-                </Text>
-                <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
-                  {f.path}
-                </Text>
-                <Text style={styles.counts}>
-                  {f.added !== undefined ? <Text style={{ color: t.ok }}>+{f.added} </Text> : null}
-                  {f.removed !== undefined ? <Text style={{ color: t.bad }}>-{f.removed}</Text> : null}
-                </Text>
-              </Pressable>
-              ))}
-            </View>
-          )}
-          {changes.commits.length ? (
-            <>
-              <Text style={[styles.section, { color: t.muted }]}>{tr('changes.recentCommits')}</Text>
-              <View style={[styles.card, { borderColor: t.line, backgroundColor: t.card }]}>
-                {changes.commits.map((c) => (
-                  <View key={c.hash} style={[styles.row, { borderColor: t.line }]}>
-                    <Text style={[styles.hash, { color: t.faint }]}>{c.hash}</Text>
-                    <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
-                      {c.subject}
-                    </Text>
-                    <Text style={[styles.counts, { color: t.faint }]}>{relativeTime(c.ts, tr)}</Text>
-                  </View>
+        {changes?.kind === 'git' ? (
+          <>
+            <Text style={[styles.meta, { color: t.muted }]} numberOfLines={2}>
+              {changes.branch ? `${tr('changes.branch', { branch: changes.branch })} · ` : ''}
+              {changes.root}
+            </Text>
+            <Text style={[styles.section, { color: t.muted }]}>
+              {tr('changes.uncommitted')} · {changes.files.length}
+              {changes.truncated ? '+' : ''}
+            </Text>
+            {changes.files.length === 0 ? (
+              <Text style={[styles.empty, { color: t.muted }]}>{tr('changes.clean')}</Text>
+            ) : (
+              <View style={[styles.card, { backgroundColor: t.card }]}>
+                {changes.files.map((f) => (
+                <Pressable key={f.path} onPress={() => open(f.path)} style={[styles.row, { borderColor: t.line }]}>
+                  <Text style={[styles.badge, { color: f.status === 'deleted' ? t.bad : f.status === 'modified' ? t.warn : t.ok }]}>
+                    {statusText(f.status)}
+                  </Text>
+                  <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
+                    {f.path}
+                  </Text>
+                  <Text style={styles.counts}>
+                    {f.added !== undefined ? <Text style={{ color: t.ok }}>+{f.added} </Text> : null}
+                    {f.removed !== undefined ? <Text style={{ color: t.bad }}>-{f.removed}</Text> : null}
+                  </Text>
+                </Pressable>
                 ))}
               </View>
-            </>
-          ) : null}
-        </>
-      ) : null}
+            )}
+            {changes.commits.length ? (
+              <>
+                <Text style={[styles.section, { color: t.muted }]}>{tr('changes.recentCommits')}</Text>
+                <View style={[styles.card, { backgroundColor: t.card }]}>
+                  {changes.commits.map((c) => (
+                    <View key={c.hash} style={[styles.row, { borderColor: t.line }]}>
+                      <Text style={[styles.hash, { color: t.faint }]}>{c.hash}</Text>
+                      <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
+                        {c.subject}
+                      </Text>
+                      <Text style={[styles.counts, { color: t.faint }]}>{relativeTime(c.ts, tr)}</Text>
+                    </View>
+                  ))}
+                </View>
+              </>
+            ) : null}
+          </>
+        ) : null}
 
-      {changes?.kind === 'artifacts' ? (
-        <View style={[styles.card, { borderColor: t.line, backgroundColor: t.card }]}>
-          {changes.files.map((f) => (
-            <Pressable key={f.path} onPress={() => open(f.path)} style={[styles.row, { borderColor: t.line }]}>
-              <Text style={[styles.badge, { color: t.accent }]}>
-                {!/\.(png|jpe?g|webp)$/i.test(f.path)
-                  ? tr('changes.kind.document')
-                  : f.path.includes('screenshots/')
-                    ? tr('changes.kind.screenshot')
-                    : tr('changes.kind.image')}
-              </Text>
-              <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
-                {f.path.split('/').pop()}
-              </Text>
-              <Text style={[styles.counts, { color: t.faint }]}>{relativeTime(f.mtime, tr)}</Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-    </ScrollView>
+        {changes?.kind === 'artifacts' ? (
+          <View style={[styles.card, { backgroundColor: t.card }]}>
+            {changes.files.map((f) => (
+              <Pressable key={f.path} onPress={() => open(f.path)} style={[styles.row, { borderColor: t.line }]}>
+                <Text style={[styles.badge, { color: t.accent }]}>
+                  {!/\.(png|jpe?g|webp)$/i.test(f.path)
+                    ? tr('changes.kind.document')
+                    : f.path.includes('screenshots/')
+                      ? tr('changes.kind.screenshot')
+                      : tr('changes.kind.image')}
+                </Text>
+                <Text style={[styles.path, { color: t.text }]} numberOfLines={2}>
+                  {f.path.split('/').pop()}
+                </Text>
+                <Text style={[styles.counts, { color: t.faint }]}>{relativeTime(f.mtime, tr)}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 16, gap: 8, paddingBottom: 40 },
+  page: { paddingHorizontal: 16, paddingTop: 4, gap: 8, paddingBottom: 40 },
   sub: { fontSize: 13 },
   meta: { fontSize: 12 },
-  section: { fontSize: 13, fontWeight: '600', marginTop: 10 },
+  section: { fontSize: 13, fontWeight: '600', marginTop: 12, marginLeft: 4 },
   empty: { textAlign: 'center', marginTop: 30 },
-  card: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  card: { borderRadius: 16, overflow: 'hidden', borderCurve: 'continuous' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
   badge: { fontSize: 12, fontWeight: '700', minWidth: 40 },
   path: { flex: 1, fontSize: 14 },
   counts: { fontSize: 12 },

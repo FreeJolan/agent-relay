@@ -32,11 +32,11 @@ export function statusLabel(status: SessionStatus, t: T): string {
 export function statusColors(status: SessionStatus, t: Theme): { fg: string; bg: string } {
   switch (status) {
     case 'running':
-      return { fg: t.accent, bg: t.accentSoft };
+      return { fg: t.warn, bg: t.warnSoft };
     case 'waiting_answer':
     case 'needs_approval':
     case 'waiting_desktop':
-      return { fg: t.warn, bg: t.warnSoft };
+      return { fg: t.attention, bg: t.attentionSoft };
     case 'error':
       return { fg: t.bad, bg: t.badSoft };
     default:
@@ -49,4 +49,11 @@ export function agentLabel(session: Session, t: T): string {
   if (session.source === 'codex') return 'Codex';
   const agent = session.agent === 'claude' ? 'Claude' : session.agent;
   return session.surface === 'terminal' ? t('agent.orcaTerminal', { agent }) : `${agent} · Orca`;
+}
+
+/** The agent's name: "Claude", "Antigravity", "Codex". */
+export function agentName(session: Session): string {
+  if (session.source === 'antigravity') return 'Antigravity';
+  if (session.source === 'codex') return 'Codex';
+  return session.agent === 'claude' ? 'Claude' : session.agent;
 }

@@ -14,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "relay:deploy": "npm run deploy -w @agent-relay/relay",
-    "agent-relay": "NODE_NO_WARNINGS=1 node --import tsx apps/daemon/src/cli.ts"
+    "agent-relay": "NODE_NO_WARNINGS=1 node --import tsx apps/daemon/src/cli.ts",
+    "lint": "expo lint"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

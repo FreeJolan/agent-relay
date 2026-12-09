@@ -98,3 +98,22 @@ export function plainPreview(source: string, t: T): string {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/** Cells of a Markdown table row (`| a | b |`); `\|` stays in the cell. */
+export function splitTableRow(row: string): string[] {
+  const inner = row.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells: string[] = [];
+  let cell = '';
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i]!;
+    if (c === '\\' && inner[i + 1] === '|') {
+      cell += '|';
+      i++;
+    } else if (c === '|') {
+      cells.push(cell.trim());
+      cell = '';
+    } else cell += c;
+  }
+  cells.push(cell.trim());
+  return cells;
+}

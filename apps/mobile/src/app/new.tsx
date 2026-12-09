@@ -1,13 +1,16 @@
 import type { LaunchTargets, MacMessage } from '@agent-relay/protocol';
-import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
+import { Check, FolderGit2, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { relativeTime } from '../format';
 import { useT } from '../i18n';
 import { newClientMsgId, useRelay } from '../relay/RelayProvider';
-import { useTheme, type Theme } from '../theme';
+import { Sheet } from '../components/Sheet';
+import { Button, Group, GroupRow, NavBar, SectionHeader, StateView } from '../components/ui';
+import { haptic } from '../haptics';
+import { radius, space, type, useTheme, type Theme } from '../theme';
 
 type Source = 'orca' | 'antigravity';
 
@@ -18,7 +21,7 @@ function Segment({ label, selected, disabled, onPress, t }: { label: string; sel
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected, disabled }}
-      style={[styles.segment, { backgroundColor: selected ? t.card : 'transparent', opacity: disabled ? 0.4 : 1 }]}
+      style={[styles.segment, { backgroundColor: selected ? t.card : 'transparent', opacity: disabled ? 0.4 : 1, shadowOpacity: selected ? 0.06 : 0 }]}
     >
       <Text style={{ color: selected ? t.text : t.muted, fontWeight: '600' }}>{label}</Text>
     </Pressable>
@@ -38,6 +41,8 @@ export default function NewTaskScreen() {
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const { height } = useWindowDimensions();
   const clientMsgId = useRef(newClientMsgId());
 
   // Only state setters inside: stable, so the effect below does not re-run because of it.
@@ -90,9 +95,8 @@ export default function NewTaskScreen() {
       prompt: prompt.trim(),
     });
     setBusy(false);
-    if (Platform.OS !== 'web') {
-      void Haptics.notificationAsync(result.ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error);
-    }
+    if (result.ok) haptic.success();
+    else haptic.error();
     if (!result.ok) {
       setError(result.error ?? tr('new.failed'));
       return;
@@ -101,121 +105,129 @@ export default function NewTaskScreen() {
     else router.back();
   };
 
+  const nav = <NavBar title={tr('nav.newTask')} modal={Platform.OS === 'ios'} background={t.grouped} />;
+
   if (!targets) {
     return (
-      <View style={styles.center}>
+      <View style={{ flex: 1, backgroundColor: t.grouped }}>
+        {nav}
         {loadError ? (
-          <>
-            <Text style={{ color: t.bad, textAlign: 'center' }}>{loadError}</Text>
-            <Pressable onPress={retry} style={{ marginTop: 12 }}>
-              <Text style={{ color: t.accent }}>{tr('common.retry')}</Text>
-            </Pressable>
-          </>
+          <StateView title={tr('new.loadFailed')} body={loadError} action={<Button title={tr('common.retry')} kind="secondary" onPress={retry} />} />
         ) : connection.status === 'online' ? (
-          <ActivityIndicator />
+          <StateView loading />
         ) : (
-          <Text style={{ color: t.muted }}>{tr('new.offline')}</Text>
+          <StateView body={tr('new.offline')} />
         )}
       </View>
     );
   }
 
   return (
-    <KeyboardAwareScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" bottomOffset={24}>
-      <View style={[styles.segments, { backgroundColor: t.code }]}>
-        <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => setSource('orca')} t={t} />
-        <Segment label="Antigravity" selected={source === 'antigravity'} disabled={!agAvailable} onPress={() => setSource('antigravity')} t={t} />
-      </View>
+    <View style={{ flex: 1, backgroundColor: t.grouped }}>
+      {nav}
+      <KeyboardAwareScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" bottomOffset={24}>
+        <View style={[styles.segments, { backgroundColor: t.raised }]}>
+          <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => setSource('orca')} t={t} />
+          <Segment label="Antigravity" selected={source === 'antigravity'} disabled={!agAvailable} onPress={() => setSource('antigravity')} t={t} />
+        </View>
 
-      {source === 'orca' && targets.orca ? (
-        <>
-          <Text style={[styles.label, { color: t.muted }]}>Agent</Text>
-          <View style={styles.chips}>
-            {targets.orca.agents.map((a) => (
-              <Pressable
-                key={a.id}
-                onPress={() => setAgent(a.id)}
-                style={[styles.chip, { borderColor: agent === a.id ? t.accent : t.line, backgroundColor: agent === a.id ? t.accentSoft : t.card }]}
-              >
-                <Text style={{ color: agent === a.id ? t.accent : t.text }}>{a.name}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {agent && agent !== 'claude' ? (
-            <Text style={[styles.note, { color: t.muted }]}>{tr('new.terminalNote')}</Text>
-          ) : null}
+        {source === 'orca' && targets.orca ? (
+          <>
+            <SectionHeader title={tr('new.agent')} flush />
+            <View style={styles.chips}>
+              {targets.orca.agents.map((a) => {
+                const active = agent === a.id;
+                return (
+                  <Pressable
+                    key={a.id}
+                    onPress={() => {
+                      haptic.select();
+                      setAgent(a.id);
+                    }}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: active }}
+                    style={[styles.chip, { backgroundColor: active ? t.primary : t.card }]}
+                  >
+                    <Text style={[type.small, { color: active ? t.onPrimary : t.text, fontWeight: active ? '600' : '400' }]}>{a.name}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            {agent && agent !== 'claude' ? <Text style={[type.meta, styles.note, { color: t.muted }]}>{tr('new.terminalNote')}</Text> : null}
 
-          <Text style={[styles.label, { color: t.muted }]}>
-            {selected ? tr('new.workspaceSelected', { name: selected.name }) : tr('new.workspace')}
-          </Text>
+            <SectionHeader title={tr('new.workspace')} flush />
+            <Group style={{ marginHorizontal: 0 }}>
+              <GroupRow
+                icon={FolderGit2}
+                title={selected?.name ?? tr('new.pickWorkspace')}
+                subtitle={selected ? [selected.repo, selected.branch].filter(Boolean).join(' · ') || selected.path : undefined}
+                onPress={() => setPicking(true)}
+              />
+            </Group>
+          </>
+        ) : (
+          <Text style={[type.small, styles.note, { color: t.muted }]}>{tr('new.antigravityNote')}</Text>
+        )}
+
+        <SectionHeader title={tr('new.prompt')} flush />
+        <TextInput
+          value={prompt}
+          onChangeText={setPrompt}
+          placeholder={tr('new.promptPlaceholder')}
+          placeholderTextColor={t.faint}
+          multiline
+          style={[styles.prompt, { color: t.text, backgroundColor: t.card }]}
+        />
+        {error ? <Text style={[type.small, { color: t.bad, marginTop: space.sm }]}>{error}</Text> : null}
+        <Button title={tr('new.create')} onPress={() => void create()} disabled={!canCreate} busy={busy} style={{ marginTop: space.lg }} />
+      </KeyboardAwareScrollView>
+
+      <Sheet visible={picking} onClose={() => setPicking(false)} title={tr('new.workspace')}>
+        <View style={[styles.search, { backgroundColor: t.card, marginHorizontal: space.lg }]}>
+          <Search size={16} color={t.muted} />
           <TextInput
             value={filter}
             onChangeText={setFilter}
             placeholder={tr('new.searchWorkspaces')}
             placeholderTextColor={t.faint}
             autoCapitalize="none"
-            style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
+            autoCorrect={false}
+            style={[styles.searchInput, { color: t.text }]}
           />
-          <ScrollView style={[styles.list, { borderColor: t.line, backgroundColor: t.card }]} nestedScrollEnabled keyboardShouldPersistTaps="handled">
-            {workspaces.map((w) => {
-              const active = w.id === workspaceId;
-              return (
-                <Pressable
-                  key={w.id}
-                  onPress={() => setWorkspaceId(w.id)}
-                  style={[styles.row, { borderColor: t.line, backgroundColor: active ? t.accentSoft : 'transparent' }]}
-                >
-                  <Text style={{ color: active ? t.accent : t.text, fontWeight: '600' }} numberOfLines={1}>
-                    {w.name}
-                  </Text>
-                  <Text style={{ color: t.muted, fontSize: 12 }} numberOfLines={1}>
-                    {[w.repo, w.branch].filter(Boolean).join(' · ') || w.path} · {relativeTime(w.lastActivityAt, tr)}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            {workspaces.length === 0 ? <Text style={{ color: t.muted, padding: 12 }}>{tr('new.noWorkspaces')}</Text> : null}
-          </ScrollView>
-        </>
-      ) : (
-        <Text style={[styles.note, { color: t.muted }]}>{tr('new.antigravityNote')}</Text>
-      )}
-
-      <Text style={[styles.label, { color: t.muted }]}>{tr('new.prompt')}</Text>
-      <TextInput
-        value={prompt}
-        onChangeText={setPrompt}
-        placeholder={tr('new.promptPlaceholder')}
-        placeholderTextColor={t.faint}
-        multiline
-        style={[styles.input, styles.prompt, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
-      />
-      {error ? <Text style={{ color: t.bad }}>{error}</Text> : null}
-      <Pressable
-        disabled={!canCreate}
-        onPress={() => void create()}
-        style={[styles.primary, { backgroundColor: t.accent, opacity: canCreate ? 1 : 0.4 }]}
-        accessibilityRole="button"
-      >
-        {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{tr('new.create')}</Text>}
-      </Pressable>
-    </KeyboardAwareScrollView>
+        </View>
+        <ScrollView style={{ maxHeight: height * 0.55, marginTop: space.md }} keyboardShouldPersistTaps="handled">
+          <Group>
+            {workspaces.map((w) => (
+              <GroupRow
+                key={w.id}
+                icon={FolderGit2}
+                title={w.name}
+                subtitle={`${[w.repo, w.branch].filter(Boolean).join(' · ') || w.path} · ${relativeTime(w.lastActivityAt, tr)}`}
+                chevron={false}
+                trailing={w.id === workspaceId ? <Check size={18} color={t.accent} /> : undefined}
+                onPress={() => {
+                  haptic.select();
+                  setWorkspaceId(w.id);
+                  setPicking(false);
+                }}
+              />
+            ))}
+          </Group>
+          {workspaces.length === 0 ? <StateView body={tr('new.noWorkspaces')} /> : null}
+        </ScrollView>
+      </Sheet>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 16, gap: 10, paddingBottom: 40 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-  segments: { flexDirection: 'row', borderRadius: 10, padding: 3 },
-  segment: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 8 },
-  label: { fontSize: 13, fontWeight: '600', marginTop: 6 },
-  note: { fontSize: 12, lineHeight: 18 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6 },
-  input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 15 },
-  prompt: { minHeight: 110, textAlignVertical: 'top' },
-  list: { maxHeight: 260, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10 },
-  row: { paddingHorizontal: 12, paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth, gap: 2 },
-  primary: { height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center', marginTop: 6 },
-  primaryText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  page: { padding: space.lg, paddingBottom: 48 },
+  segments: { flexDirection: 'row', borderRadius: radius.control, padding: 3 },
+  segment: { flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: radius.control - 3, shadowColor: '#000', shadowRadius: 3, shadowOffset: { width: 0, height: 1 } },
+  note: { marginTop: space.sm },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
+  chip: { borderRadius: radius.pill, paddingHorizontal: 14, paddingVertical: 8 },
+  prompt: { minHeight: 140, borderRadius: radius.card, paddingHorizontal: space.lg, paddingTop: space.md, paddingBottom: space.md, fontSize: 16, lineHeight: 22, textAlignVertical: 'top' },
+  search: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.control, paddingHorizontal: space.md, height: 40 },
+  searchInput: { flex: 1, fontSize: 16, paddingVertical: 0 },
 });

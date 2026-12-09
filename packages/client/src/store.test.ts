@@ -66,6 +66,20 @@ describe('SessionStore history paging', () => {
     expect(h.hasMore).toBe(false);
   });
 
+  it('merges deltas from their first seq on', () => {
+    const store = new SessionStore();
+    store.apply({ type: 'history', sessionId: 'a', events: [ev(10), ev(20), ev(30)], hasMore: true, stable: true });
+    // 30 changed (a step finished) and 40 is new.
+    store.apply({ type: 'history', sessionId: 'a', events: [ev(30, 'done'), ev(40)], hasMore: true, stable: true, from: 30 });
+    const h = store.history('a')!;
+    expect(h.events.map((e) => `${e.seq}:${e.text}`)).toEqual(['10:e10', '20:e20', '30:done', '40:e40']);
+    expect(h.hasMore).toBe(true);
+    // A delta without anything to merge into is taken as is.
+    store.apply({ type: 'history', sessionId: 'b', events: [ev(5)], stable: true, from: 5 });
+    expect(store.history('b')!.events.map((e) => e.seq)).toEqual([5]);
+    expect(store.history('b')!.hasMore).toBe(true);
+  });
+
   it('replaces unstable histories and ignores pages for them', () => {
     const store = new SessionStore();
     store.apply({ type: 'history', sessionId: 'a', events: [ev(0), ev(1)] });

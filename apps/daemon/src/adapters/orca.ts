@@ -7,9 +7,11 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
+import type { ImageRef, Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
 import type { SendResult } from '../actions';
-import { claudeLink, readTranscriptPage } from './claude-transcript';
+import { LocalizedError, m } from '../i18n';
+import { resolveLinkedImage, type ImageSource } from '../images';
+import { claudeImage, claudeLink, readTranscriptPage } from './claude-transcript';
 import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
 const execFileAsync = promisify(execFile);
@@ -199,6 +201,18 @@ export class OrcaAdapter implements Adapter {
   async stop(nativeId: string): Promise<SendResult> {
     const { sendToOrca } = await import('../actions');
     return sendToOrca(nativeId, STOP_MESSAGE, true);
+  }
+
+  /** An image of a Claude session (`EventImage.id`), or an image file inside its workspace. */
+  async imageSource(nativeId: string, ref: ImageRef): Promise<ImageSource> {
+    if ('path' in ref) {
+      const root = this.workspacePath(nativeId);
+      if (!root) throw new LocalizedError(m('error.noWorkspace'));
+      return { file: resolveLinkedImage(ref.path, [root]) };
+    }
+    const link = claudeLink(nativeId);
+    if (!link) throw new LocalizedError(m('error.imageNotFound'));
+    return claudeImage(link.transcriptPath, ref.id);
   }
 
   async readSession(nativeId: string, { limit, before, locale }: ReadOptions): Promise<HistoryPage> {

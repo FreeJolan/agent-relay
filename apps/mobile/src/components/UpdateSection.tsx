@@ -4,6 +4,7 @@ import { relativeTime } from '../format';
 import { useT, type T } from '../i18n';
 import { useNow } from '../relay/RelayProvider';
 import { useTheme } from '../theme';
+import { SectionHeader } from './ui';
 import { useAppUpdate, type UpdateState } from '../updates/UpdateProvider';
 
 function statusText(state: UpdateState, t: T, now: number): string | null {
@@ -45,8 +46,8 @@ export function UpdateSection() {
 
   return (
     <>
-      <Text style={[styles.section, { color: t.muted }]}>{tr('updates.section')}</Text>
-      <View style={[styles.card, { backgroundColor: t.card, borderColor: t.line }]}>
+      <SectionHeader title={tr('updates.section')} />
+      <View style={[styles.card, { backgroundColor: t.card }]}>
         {status ? (
           <View style={styles.status}>
             {busy ? <ActivityIndicator size="small" /> : null}
@@ -57,17 +58,17 @@ export function UpdateSection() {
         {release && !ios ? <Text style={[styles.note, { color: t.muted }]}>{tr('updates.installHint')}</Text> : null}
         <View style={styles.actions}>
           {release ? (
-            <Pressable onPress={install} style={[styles.action, { backgroundColor: t.accent }]} accessibilityRole="button">
-              <Text style={styles.primaryText}>{ios ? tr('updates.openTestFlight') : tr('updates.install')}</Text>
+            <Pressable onPress={install} style={[styles.action, { backgroundColor: t.primary }]} accessibilityRole="button">
+              <Text style={[styles.primaryText, { color: t.onPrimary }]}>{ios ? tr('updates.openTestFlight') : tr('updates.install')}</Text>
             </Pressable>
           ) : (
             <Pressable
               onPress={check}
               disabled={busy}
-              style={[styles.action, { borderColor: t.line, borderWidth: StyleSheet.hairlineWidth, opacity: busy ? 0.5 : 1 }]}
+              style={[styles.action, { backgroundColor: t.raised, opacity: busy ? 0.5 : 1 }]}
               accessibilityRole="button"
             >
-              <Text style={{ color: t.accent, fontSize: 15 }}>{tr('updates.check')}</Text>
+              <Text style={{ color: t.text, fontSize: 15, fontWeight: '600' }}>{tr('updates.check')}</Text>
             </Pressable>
           )}
           {state.phase === 'failed' && state.error === 'download' && release?.android && !ios ? (
@@ -98,7 +99,7 @@ export function UpdateBanner() {
   const { banner, dismissBanner } = useAppUpdate();
   if (!banner) return null;
   return (
-    <View style={[styles.banner, { backgroundColor: t.card, borderColor: t.line }]}>
+    <View style={[styles.banner, { backgroundColor: t.card }]}>
       <Pressable onPress={() => router.push('/settings')} style={styles.bannerMain} accessibilityRole="button">
         <Text style={[styles.bannerText, { color: t.text }]} numberOfLines={1}>
           {tr('updates.banner', { version: banner.version })}
@@ -113,23 +114,21 @@ export function UpdateBanner() {
 }
 
 const styles = StyleSheet.create({
-  section: { fontSize: 13, fontWeight: '600', marginTop: 12, marginLeft: 4 },
-  card: { borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 14, gap: 10 },
+  card: { marginHorizontal: 16, borderRadius: 16, padding: 16, gap: 10, borderCurve: 'continuous' },
   status: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   statusText: { fontSize: 15, flexShrink: 1 },
   note: { fontSize: 13, lineHeight: 18 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 16 },
-  action: { height: 40, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  primaryText: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  action: { height: 40, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  primaryText: { fontSize: 15, fontWeight: '600' },
   link: { height: 40, justifyContent: 'center' },
   banner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    borderRadius: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
   },
   bannerMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
   bannerText: { flex: 1, fontSize: 14 },

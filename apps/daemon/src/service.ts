@@ -19,6 +19,7 @@ import {
   phoneChannel,
   type MacMessage,
   type PairRequest,
+  type PhoneFeature,
   type PhoneRequest,
   type PlainMacMessage,
   type RelayToMac,
@@ -48,10 +49,11 @@ import { problems, renderReport, runDoctor, type HealthReportSpec } from './doct
 import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
+import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
 import { PendingStore } from './pending';
 import { holdAwake } from './power';
 import { SessionRegistry } from './sessions';
-import { diffSessions, historyHash } from './snapshot';
+import { diffSessions, eventsFor, firstChangedSeq, historyHash, seqHashes } from './snapshot';
 import { DAEMON_VERSION } from './version';
 
 export { DAEMON_VERSION };
@@ -102,6 +104,8 @@ interface PhoneState {
   lastSeen: number;
   watching: string | null;
   watchedHash?: string;
+  /** Per-seq hashes of the last history pushed to this phone, when it can take deltas (`history.from`). */
+  watchedGroups?: Map<number, string>;
   /** Change signals seen at the last history read: list activity time + file token. */
   watchedSignal?: string;
   watchedReadAt?: number;
@@ -109,6 +113,8 @@ interface PhoneState {
   queue: Promise<unknown>;
   /** Language the phone asked for in `hello` (text the Mac sends is rendered in it). */
   locale: Locale;
+  /** Optional protocol parts the phone said it understands in `hello`. */
+  features: Set<PhoneFeature>;
 }
 
 export class RelayService {
@@ -141,6 +147,8 @@ export class RelayService {
   /** Per device, keyed by the pinned public key so a re-pair gets a fresh channel. */
   private readonly channels = new Map<string, { publicKey: string; channel: SecureChannel }>();
   private readonly startedAt = Date.now();
+  /** Images recently sent to a phone, ready for the next request. */
+  private readonly images = new ImageCache();
   /** Last self-check (doctor.ts); sent on hello and whenever its problems change. */
   private health: HealthReportSpec | undefined;
   private healthRun: Promise<HealthReportSpec> | undefined;
@@ -241,7 +249,7 @@ export class RelayService {
   private phone(deviceId: string): PhoneState {
     let state = this.phones.get(deviceId);
     if (!state) {
-      state = { conns: new Set(), helloed: false, lastSeen: 0, watching: null, queue: Promise.resolve(), locale: 'en' };
+      state = { conns: new Set(), helloed: false, lastSeen: 0, watching: null, queue: Promise.resolve(), locale: 'en', features: new Set() };
       this.phones.set(deviceId, state);
     }
     return state;
@@ -363,8 +371,10 @@ export class RelayService {
         // dropped as a repeat, or the fresh app never receives the history it is waiting for.
         phone.watching = null;
         phone.watchedHash = undefined;
+        phone.watchedGroups = undefined;
         phone.watchedSignal = undefined;
         phone.locale = isLocale(request.locale) ? request.locale : 'en';
+        phone.features = new Set(Array.isArray(request.features) ? request.features.filter((f): f is PhoneFeature => f === 'rich-history') : []);
         if (!wasOnline) this.log('phone_online', { deviceId, app: request.app, version: request.version, locale: phone.locale });
         this.send(deviceId, {
           type: 'welcome',
@@ -401,7 +411,7 @@ export class RelayService {
           type: 'history',
           reqId: request.reqId,
           sessionId: request.sessionId,
-          events: page.events,
+          events: eventsFor(phone.features, page.events),
           hasMore: page.hasMore,
           ...(before !== undefined ? { before } : {}),
           ...(page.stable ? { stable: true as const } : {}),
@@ -414,6 +424,7 @@ export class RelayService {
         if (request.sessionId === phone.watching) break;
         phone.watching = request.sessionId;
         phone.watchedHash = undefined;
+        phone.watchedGroups = undefined;
         phone.watchedSignal = undefined;
         if (request.sessionId) await this.pushWatched(deviceId, phone, true);
         break;
@@ -434,6 +445,9 @@ export class RelayService {
         break;
       case 'read_change':
         await this.handleReadChange(deviceId, request);
+        break;
+      case 'read_image':
+        await this.handleReadImage(deviceId, request);
         break;
       case 'answer':
       case 'decide':
@@ -583,6 +597,20 @@ export class RelayService {
             ? this.registry.adapter<OrcaAdapter>('orca')?.workspacePath(nativeId)
             : this.registry.adapter<CodexAdapter>('codex')?.workspacePath(nativeId);
         if (!root) throw new LocalizedError(m('error.noWorkspace'));
+        // A changed image is more use as the picture than as "binary file".
+        if (IMAGE_FILE.test(path)) {
+          let file: string | undefined;
+          try {
+            file = resolveLinkedImage(path, [root]);
+          } catch {
+            // deleted, or outside the workspace: fall through to the diff
+          }
+          if (file) {
+            const image = await toPhoneImage({ file }, 1080);
+            this.send(deviceId, { type: 'change_text', reqId: request.reqId, sessionId: request.sessionId, path, format: 'image', text: image.dataUrl });
+            return;
+          }
+        }
         const { text, truncated, binary } = await gitFileDiff(root, path);
         const shown = binary ? render(this.localeOf(deviceId), m('changes.binary')) : text;
         this.send(deviceId, { type: 'change_text', reqId: request.reqId, sessionId: request.sessionId, path, format: 'diff', text: shown, ...(truncated ? { truncated: true as const } : {}) });
@@ -596,6 +624,33 @@ export class RelayService {
         return;
       }
       throw new LocalizedError(m('error.unsupported'));
+    } catch (err) {
+      this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });
+    }
+  }
+
+  private async handleReadImage(deviceId: string, request: Extract<PhoneRequest, { type: 'read_image' }>): Promise<void> {
+    const colon = request.sessionId.indexOf(':');
+    const source = request.sessionId.slice(0, colon);
+    const nativeId = request.sessionId.slice(colon + 1);
+    const ref = request.image;
+    try {
+      const valid = ref && typeof ref === 'object' && (typeof (ref as { id?: unknown }).id === 'string' || typeof (ref as { path?: unknown }).path === 'string');
+      if (!valid) throw new LocalizedError(m('error.imageNotFound'));
+      const key = `${request.sessionId}|${'id' in ref ? `id:${ref.id}` : `path:${ref.path}`}`;
+      let image = this.images.get(key);
+      if (!image) {
+        const adapter =
+          source === 'orca'
+            ? this.registry.adapter<OrcaAdapter>('orca')
+            : source === 'antigravity'
+              ? this.registry.adapter<AntigravityAdapter>('antigravity')
+              : undefined;
+        if (!adapter) throw new LocalizedError(m('error.unsupported'));
+        image = await toPhoneImage(await adapter.imageSource(nativeId, ref));
+        this.images.set(key, image);
+      }
+      this.send(deviceId, { type: 'image', reqId: request.reqId, sessionId: request.sessionId, ...image });
     } catch (err) {
       this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });
     }
@@ -793,15 +848,22 @@ export class RelayService {
     const page = await this.registry.read(sessionId, WATCH_HISTORY_LIMIT, undefined, phone.locale);
     if (phone.watching !== sessionId) return; // switched meanwhile
     phone.watchedSignal = signal;
-    const hash = historyHash(page.events);
+    const events = eventsFor(phone.features, page.events);
+    const hash = historyHash(events);
     if (!force && hash === phone.watchedHash) return;
     phone.watchedHash = hash;
+    // Phones that merge deltas get only what changed since the last push (a running session adds a
+    // few events at a time; the full window is 50-70 KB with tool details).
+    const groups = page.stable ? seqHashes(events) : undefined;
+    const from = !force && groups && phone.features.has('rich-history') && phone.watchedGroups ? firstChangedSeq(phone.watchedGroups, groups) : undefined;
+    phone.watchedGroups = groups;
     this.send(deviceId, {
       type: 'history',
       sessionId,
-      events: page.events,
+      events: from === undefined ? events : events.filter((e) => e.seq >= from),
       hasMore: page.hasMore,
       ...(page.stable ? { stable: true as const } : {}),
+      ...(from !== undefined ? { from } : {}),
     });
   }
 
@@ -860,6 +922,7 @@ export class RelayService {
         // The phone missed this message: make sure the watched history is pushed again.
         if (type === 'history') {
           phone.watchedHash = undefined;
+          phone.watchedGroups = undefined;
           phone.watchedSignal = undefined;
         }
       });

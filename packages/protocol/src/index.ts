@@ -87,7 +87,11 @@ export type SessionEventKind =
   | 'tool_result'
   | 'question'
   | 'question_answered'
-  | 'error';
+  | 'error'
+  /** The agent's reasoning (rich-history phones only). */
+  | 'thinking'
+  /** Something that happened to the conversation itself, see `notice` (rich-history phones only). */
+  | 'notice';
 
 export interface SessionEvent {
   sessionId: string;
@@ -100,9 +104,60 @@ export interface SessionEvent {
   ts?: number;
   kind: SessionEventKind;
   text?: string;
-  /** summary: what the call does (command, file, query). state: 'done' | 'error' | Orca's own state. */
-  tool?: { name: string; state?: string; summary?: string };
+  tool?: ToolInfo;
+  /** Images that belong to this event (pasted by the user, returned by a tool). Fetch them with `read_image`. */
+  images?: EventImage[];
+  /** `notice` events: what happened. */
+  notice?: 'compacted' | 'interrupted';
 }
+
+export interface ToolInfo {
+  name: string;
+  /** 'done' | 'error' | the host's own state. */
+  state?: string;
+  /** One line saying what the call does (command, file, query). */
+  summary?: string;
+  /** Pairs a tool_result with its tool_call. */
+  callId?: string;
+  /** tool_call: what the call does, in a shape the phone shows the way the desktop does. */
+  detail?: ToolDetail;
+  /** tool_result: `text` is only the start of the output. */
+  truncated?: true;
+}
+
+/** Structured input of the tool calls the phone shows specially. Text fields are capped by the Mac. */
+export type ToolDetail =
+  | { kind: 'shell'; command: string; description?: string }
+  | { kind: 'read'; path: string }
+  /** Grep / Glob / file search. */
+  | { kind: 'search'; pattern: string; path?: string }
+  | { kind: 'web'; url?: string; query?: string }
+  /**
+   * A file edit. `diff`: lines starting with ' ', '-' or '+', and '@@' between separate changes.
+   * `write`: the whole file was written (every line is '+').
+   */
+  | { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; truncated?: true }
+  /** `active`: what an in-progress task is doing right now (Claude's activeForm). */
+  | { kind: 'todos'; items: { text: string; status: 'pending' | 'in_progress' | 'completed'; active?: string }[] }
+  | { kind: 'question'; questions: { question: string; options: string[] }[] }
+  | { kind: 'plan'; plan: string }
+  | { kind: 'agent'; description: string; agentType?: string }
+  | { kind: 'mcp'; server: string; tool: string; arg?: string };
+
+/**
+ * Optional parts of the protocol a phone understands, sent in `hello`. The Mac leaves out what a phone
+ * does not list, so older apps keep working unchanged.
+ * - `rich-history`: `thinking` / `notice` events, `ToolInfo.callId/detail/truncated`, event `images`.
+ */
+export type PhoneFeature = 'rich-history';
+
+/** An image the Mac can send on request. `id` is opaque to the phone and only valid within its session. */
+export interface EventImage {
+  id: string;
+}
+
+/** What `read_image` asks for: an image of an event, or an image file a reply links to (Markdown `![](path)`). */
+export type ImageRef = { id: string } | { path: string };
 
 /** Where the phone can start a new task. */
 export interface LaunchTargets {
@@ -189,6 +244,9 @@ export type PlainMacMessage =
   /** The Mac does not know this device (never paired, or revoked): pair again. */
   | { type: 'not_paired'; message: string };
 
+/** Long edge of images the Mac sends to the phone. */
+export const MAX_IMAGE_EDGE = 1280;
+
 /** Longest message the phone may send. */
 export const MAX_MESSAGE_CHARS = 20_000;
 
@@ -200,7 +258,7 @@ export const PHONE_TIMEOUT_MS = 60_000;
 export type PhoneRequest =
   /** First message on every connection. The Mac answers `welcome` + `sessions`. */
   /** `locale`: the language the Mac should use for text it sends to this phone (default English). */
-  | { type: 'hello'; app: string; version: string; locale?: UiLocale }
+  | { type: 'hello'; app: string; version: string; locale?: UiLocale; features?: PhoneFeature[] }
   | { type: 'heartbeat' }
   | { type: 'list_sessions'; reqId: string }
   /** `before`: return events older than this seq (only when the last history was `stable`). */
@@ -232,7 +290,9 @@ export type PhoneRequest =
   /** One changed file's diff (git) or one artifact's text. */
   | { type: 'read_change'; reqId: string; sessionId: string; path: string }
   /** The Mac's self-check. `refresh`: run it now instead of returning the last result. */
-  | { type: 'health'; reqId: string; refresh?: boolean };
+  | { type: 'health'; reqId: string; refresh?: boolean }
+  /** One image of a session, downscaled on the Mac. Answered with `image` or `error`. */
+  | { type: 'read_image'; reqId: string; sessionId: string; image: ImageRef };
 
 export type MacMessage =
   | {
@@ -251,7 +311,20 @@ export type MacMessage =
    * (answer to a page request): events older than it. `stable`: seqs are stable
    * across reads, so the phone may merge pages; otherwise replace.
    */
-  | { type: 'history'; reqId?: string; sessionId: string; events: SessionEvent[]; hasMore?: boolean; before?: number; stable?: true }
+  | {
+      type: 'history';
+      reqId?: string;
+      sessionId: string;
+      events: SessionEvent[];
+      hasMore?: boolean;
+      before?: number;
+      stable?: true;
+      /**
+       * A delta (rich-history phones, stable histories only): `events` replace what the phone holds
+       * from this seq on; older events stay.
+       */
+      from?: number;
+    }
   | { type: 'targets'; reqId: string; targets: LaunchTargets }
   | { type: 'changes'; reqId: string; sessionId: string; changes: SessionChanges }
   /** `image`: text is a data: URL (JPEG, downscaled on the Mac). */
@@ -262,6 +335,8 @@ export type MacMessage =
   | { type: 'heartbeat_ack'; serverTime: number }
   /** Self-check result: on hello, when the problems change, and as the answer to `health`. */
   | ({ type: 'health'; reqId?: string } & HealthReport)
+  /** Answer to `read_image`: a JPEG data URL (at most MAX_IMAGE_EDGE px on the long side) and its size in px. */
+  | { type: 'image'; reqId: string; sessionId: string; dataUrl: string; width: number; height: number }
   | { type: 'error'; reqId?: string; message: string };
 
 /** Upstash pub/sub channel the Mac daemon subscribes to. */

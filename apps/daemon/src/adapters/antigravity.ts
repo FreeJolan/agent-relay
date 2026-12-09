@@ -9,12 +9,15 @@
  *   written live while a turn runs.
  */
 import { open, stat } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
-import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
+import type { EventImage, ImageRef, Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
+import { LocalizedError, m } from '../i18n';
+import { resolveLinkedImage, type ImageSource } from '../images';
+import { antigravityToolDetail } from './tool-detail';
+import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, readOnlyDbUri, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
 export interface SummaryRow {
   conversation_id: string;
@@ -34,6 +37,8 @@ export interface TranscriptStep {
   content?: string;
   error?: string;
   tool_calls?: { name?: string; args?: unknown }[];
+  /** Images of the step (user uploads, browser screenshots) as file URIs or paths. */
+  media?: { mime_type?: string; uri?: string }[];
 }
 
 export function antigravityStatus(status: string): SessionStatus {
@@ -86,11 +91,17 @@ const oneLine = (text: string, max = 120) => {
 };
 const shortPath = (path: string) => path.replace(/^\/Users\/[^/]+/, '~').replace(/^~\/\.gemini\/antigravity\/brain\/[0-9a-f-]{36}\//, '');
 
+/** Tool arguments with their JSON-encoded values decoded. */
+function parsedArgs(rawArgs: object): Record<string, unknown> {
+  const args: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rawArgs as Record<string, unknown>)) args[key] = argValue(value);
+  return args;
+}
+
 /** One line describing what a tool call does: the command, file, query… (like Claude's tool rows). */
 export function antigravityToolSummary(name: string, rawArgs: unknown): string | undefined {
   if (!rawArgs || typeof rawArgs !== 'object') return undefined;
-  const args: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(rawArgs as Record<string, unknown>)) args[key] = argValue(value);
+  const args = parsedArgs(rawArgs);
   const str = (key: string) => (typeof args[key] === 'string' && (args[key] as string).trim() ? (args[key] as string) : undefined);
   if (name === 'run_command' && str('CommandLine')) return oneLine(str('CommandLine')!);
   const path = str('Path') ?? str('AbsolutePath') ?? str('TargetFile') ?? str('File');
@@ -116,6 +127,24 @@ function cleanResult(text: string | undefined): string | undefined {
   return cleaned || undefined;
 }
 
+/** `EventImage.id` of a step's image: `<step index>.<media index>`. */
+function stepImages(step: TranscriptStep): EventImage[] | undefined {
+  const images = (step.media ?? []).flatMap((media, i) =>
+    media.uri && (media.mime_type ?? '').startsWith('image/') && step.step_index !== undefined ? [{ id: `${step.step_index}.${i}` }] : [],
+  );
+  return images.length ? images : undefined;
+}
+
+/** A `file://` URI or a plain path, as a path. */
+export function mediaPath(uri: string): string {
+  if (!/^file:\/\//i.test(uri)) return uri;
+  try {
+    return decodeURIComponent(uri.replace(/^file:\/\//i, ''));
+  } catch {
+    return uri.replace(/^file:\/\//i, '');
+  }
+}
+
 export function stepsToEvents(sessionId: string, steps: TranscriptStep[]): SessionEvent[] {
   const events: SessionEvent[] = [];
   for (const step of steps) {
@@ -126,7 +155,8 @@ export function stepsToEvents(sessionId: string, steps: TranscriptStep[]): Sessi
     switch (step.type) {
       case 'USER_INPUT': {
         const typed = clip(userText(step.content), MAX_EVENT_TEXT);
-        events.push({ ...base, kind: 'user_msg', ...(typed ? { text: typed } : {}) });
+        const images = stepImages(step);
+        events.push({ ...base, kind: 'user_msg', ...(typed ? { text: typed } : {}), ...(images ? { images } : {}) });
         break;
       }
       case 'PLANNER_RESPONSE':
@@ -134,16 +164,19 @@ export function stepsToEvents(sessionId: string, steps: TranscriptStep[]): Sessi
         for (const call of step.tool_calls ?? []) {
           const name = call.name ?? 'tool';
           const summary = antigravityToolSummary(name, call.args);
-          events.push({ ...base, kind: 'tool_call', tool: { name, ...(summary ? { summary } : {}) } });
+          const detail = call.args && typeof call.args === 'object' ? antigravityToolDetail(name, parsedArgs(call.args)) : undefined;
+          events.push({ ...base, kind: 'tool_call', tool: { name, ...(summary ? { summary } : {}), ...(detail ? { detail } : {}) } });
         }
         break;
       case 'GENERIC': {
         const result = cleanResult(text);
+        const images = stepImages(step);
         events.push({
           ...base,
           kind: 'tool_result',
           ...(result ? { text: clip(result, 500) } : {}),
           ...(step.status ? { tool: { name: 'step', state: step.status.toLowerCase() } } : {}),
+          ...(images ? { images } : {}),
         });
         break;
       }
@@ -196,19 +229,8 @@ export function parseSteps(lines: string[]): TranscriptStep[] {
   return steps;
 }
 
-/**
- * How to open the summaries database. `immutable=1` makes SQLite skip the `-wal` file, which hides
- * conversations Antigravity has not checkpointed yet (a new conversation can stay there for hours).
- */
-export function summaryDbUri(dbPath: string): string {
-  let walSize = 0;
-  try {
-    walSize = statSync(`${dbPath}-wal`).size;
-  } catch {
-    // no WAL file
-  }
-  return walSize > 0 ? `file:${dbPath}?mode=ro` : `file:${dbPath}?mode=ro&immutable=1`;
-}
+/** How to open the summaries database (see readOnlyDbUri: a new conversation can sit in the WAL for hours). */
+export const summaryDbUri = readOnlyDbUri;
 
 export class AntigravityAdapter implements Adapter {
   readonly source = 'antigravity' as const;
@@ -302,6 +324,23 @@ export class AntigravityAdapter implements Adapter {
     if (before !== undefined) steps = steps.filter((s) => (s.step_index ?? 0) < before);
     const page = steps.slice(-limit);
     return { events: stepsToEvents(`antigravity:${nativeId}`, page), hasMore: steps.length > page.length, stable: true };
+  }
+
+  /**
+   * The image behind an `EventImage.id` (`<step>.<media>`) or a linked image file. Only files inside the
+   * conversation's own folder are served.
+   */
+  async imageSource(nativeId: string, ref: ImageRef): Promise<ImageSource> {
+    if (!/^[0-9a-f-]{36}$/i.test(nativeId)) throw new LocalizedError(m('error.imageNotFound'));
+    const dir = this.artifactsDir(nativeId);
+    if ('path' in ref) return { file: resolveLinkedImage(ref.path, [dir]) };
+    const match = /^(\d+)\.(\d+)$/.exec(ref.id);
+    if (!match) throw new LocalizedError(m('error.imageNotFound'));
+    const stepIndex = Number(match[1]);
+    const steps = parseSteps(await readTailLines(this.transcriptPath(nativeId), 32 * 1024 * 1024));
+    const media = steps.find((s) => s.step_index === stepIndex)?.media?.[Number(match[2])];
+    if (!media?.uri) throw new LocalizedError(m('error.imageNotFound'));
+    return { file: resolveLinkedImage(mediaPath(media.uri), [dir]) };
   }
 
 }

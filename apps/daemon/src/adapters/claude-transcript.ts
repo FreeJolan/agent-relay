@@ -15,9 +15,11 @@ import { open, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { SessionEvent } from '@agent-relay/protocol';
-import { m, render, type Locale } from '../i18n';
-import { clip, MAX_EVENT_TEXT } from './types';
+import type { EventImage, SessionEvent } from '@agent-relay/protocol';
+import { LocalizedError, m, render, type Locale } from '../i18n';
+import { readLineAt, type ImageSource } from '../images';
+import { claudeToolDetail } from './tool-detail';
+import { clip, MAX_EVENT_TEXT, readOnlyDbUri } from './types';
 
 const ORCA_DATA = join(homedir(), 'Library', 'Application Support', 'orca');
 const ORCA_DBS = ['agent-session-domain.db', 'agent-session-journal.db'].map((f) => join(ORCA_DATA, f));
@@ -44,7 +46,7 @@ function readRecord(orcaSessionId: string): OrcaRecord | undefined {
     if (!existsSync(path)) continue;
     let db: DatabaseSync | undefined;
     try {
-      db = new DatabaseSync(`file:${path}?mode=ro&immutable=1`, { readOnly: true });
+      db = new DatabaseSync(readOnlyDbUri(path), { readOnly: true });
       const row = db.prepare('select record_json from agent_session_records where session_id = ?').get(orcaSessionId) as
         | { record_json: string }
         | undefined;
@@ -98,6 +100,7 @@ interface Block {
   name?: string;
   id?: string;
   input?: Record<string, unknown>;
+  source?: { type?: string; media_type?: string; data?: string };
   tool_use_id?: string;
   content?: unknown;
   is_error?: boolean;
@@ -105,10 +108,14 @@ interface Block {
 
 interface Entry {
   type?: string;
+  subtype?: string;
   isMeta?: boolean;
   isSidechain?: boolean;
+  isCompactSummary?: boolean;
   timestamp?: string;
   message?: { role?: string; content?: string | Block[] };
+  attachment?: { type?: string; prompt?: unknown };
+  compactMetadata?: { preTokens?: number };
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
@@ -158,50 +165,123 @@ function resultText(content: unknown, locale: Locale): string | undefined {
   return undefined;
 }
 
+/** Claude Code's marker for a turn the user stopped. */
+const INTERRUPTED = /^\[Request interrupted by user[^\]]*\]$/;
+
 /** Text the user typed, without Claude Code's injected wrappers. */
 function userText(text: string): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
-  // Slash-command plumbing and local command output are not user messages.
-  if (/^<(command-name|command-message|local-command-stdout|local-command-caveat)>/.test(trimmed)) return undefined;
+  // Slash-command plumbing, local command output and background-task notices are not user messages.
+  if (/^<(command-name|command-message|local-command-stdout|local-command-caveat|task-notification|cross-session-message)[\s>]/.test(trimmed)) return undefined;
   const cleaned = trimmed.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
   return cleaned || undefined;
 }
 
+/** Longest tool output sent to phones that show it (older phones get the first 600 characters). */
+export const MAX_RESULT_TEXT = 2_000;
+
+const isEmbeddedImage = (block: Block) => block.source?.type === 'base64' && typeof block.source.data === 'string';
+
+/** `EventImage.id` of an image in a transcript line: `<byte offset of the line>.<block>[.<block inside a tool result>]`. */
+const imageId = (offset: number, block: number, inner?: number) => (inner === undefined ? `${offset}.${block}` : `${offset}.${block}.${inner}`);
+
+/** The image behind an `EventImage.id` of this transcript. */
+export async function claudeImage(transcriptPath: string, id: string): Promise<ImageSource> {
+  const match = /^(\d+)\.(\d+)(?:\.(\d+))?$/.exec(id);
+  if (!match) throw new LocalizedError(m('error.imageNotFound'));
+  let entry: Entry;
+  try {
+    entry = JSON.parse(await readLineAt(transcriptPath, Number(match[1]))) as Entry;
+  } catch (err) {
+    if (err instanceof LocalizedError) throw err;
+    throw new LocalizedError(m('error.imageNotFound'));
+  }
+  const content = entry.message?.content;
+  let block = Array.isArray(content) ? content[Number(match[2])] : undefined;
+  if (match[3] !== undefined) block = Array.isArray(block?.content) ? (block.content as Block[])[Number(match[3])] : undefined;
+  if (!block || block.type !== 'image' || !isEmbeddedImage(block)) throw new LocalizedError(m('error.imageNotFound'));
+  return { data: Buffer.from(block.source!.data!, 'base64'), ...(block.source?.media_type ? { mediaType: block.source.media_type } : {}) };
+}
+
 export function entryToEvents(sessionId: string, offset: number, entry: Entry, toolNames: Map<string, string>, locale: Locale = 'en'): SessionEvent[] {
-  if (entry.isSidechain || entry.isMeta) return [];
+  if (entry.isSidechain) return [];
   const ts = entry.timestamp ? Date.parse(entry.timestamp) : Number.NaN;
   const base = { sessionId, seq: offset, ...(Number.isNaN(ts) ? {} : { ts }) };
+  if (entry.type === 'system' && entry.subtype === 'compact_boundary') {
+    const before = entry.compactMetadata?.preTokens;
+    return [{ ...base, kind: 'notice', notice: 'compacted', ...(typeof before === 'number' ? { text: String(before) } : {}) }];
+  }
+  // A message sent while a turn was running (Orca's queue, a steer) is recorded as an attachment.
+  if (entry.type === 'attachment' && entry.attachment?.type === 'queued_command' && typeof entry.attachment.prompt === 'string') {
+    const text = userText(entry.attachment.prompt);
+    return text ? [{ ...base, kind: 'user_msg', text: clip(text, MAX_EVENT_TEXT)! }] : [];
+  }
+  // The summary Claude writes when it compacts the conversation is not something the user said.
+  if (entry.isMeta || entry.isCompactSummary) return [];
   const content = entry.message?.content;
   const events: SessionEvent[] = [];
   if (entry.type === 'user') {
     if (typeof content === 'string') {
       const text = userText(content);
+      if (text && INTERRUPTED.test(text)) return [{ ...base, kind: 'notice', notice: 'interrupted' }];
       if (text) events.push({ ...base, kind: 'user_msg', text: clip(text, MAX_EVENT_TEXT)! });
       return events;
     }
     const texts: string[] = [];
-    for (const block of content ?? []) {
+    const images: EventImage[] = [];
+    let interrupted = false;
+    (content ?? []).forEach((block, index) => {
       if (block.type === 'text' && block.text) {
         const text = userText(block.text);
-        if (text) texts.push(text);
+        if (text && INTERRUPTED.test(text)) interrupted = true;
+        else if (text) texts.push(text);
+      } else if (block.type === 'image' && isEmbeddedImage(block)) {
+        images.push({ id: imageId(offset, index) });
       } else if (block.type === 'tool_result') {
         const name = toolNames.get(block.tool_use_id ?? '') ?? 'tool';
-        const text = clip(resultText(block.content, locale), 600);
-        events.push({ ...base, kind: 'tool_result', tool: { name, state: block.is_error ? 'error' : 'done' }, ...(text ? { text } : {}) });
+        const full = resultText(block.content, locale)?.trim();
+        const text = clip(full, MAX_RESULT_TEXT);
+        const shots = Array.isArray(block.content)
+          ? (block.content as Block[]).flatMap((inner, i) => (inner.type === 'image' && isEmbeddedImage(inner) ? [{ id: imageId(offset, index, i) }] : []))
+          : [];
+        events.push({
+          ...base,
+          kind: 'tool_result',
+          tool: {
+            name,
+            state: block.is_error ? 'error' : 'done',
+            ...(block.tool_use_id ? { callId: block.tool_use_id } : {}),
+            ...(full && full.length > MAX_RESULT_TEXT ? { truncated: true as const } : {}),
+          },
+          ...(text ? { text } : {}),
+          ...(shots.length ? { images: shots } : {}),
+        });
       }
+    });
+    if (texts.length || images.length) {
+      const text = clip(texts.join('\n\n'), MAX_EVENT_TEXT);
+      events.unshift({ ...base, kind: 'user_msg', ...(text ? { text } : {}), ...(images.length ? { images } : {}) });
     }
-    if (texts.length) events.unshift({ ...base, kind: 'user_msg', text: clip(texts.join('\n\n'), MAX_EVENT_TEXT)! });
+    if (interrupted) events.push({ ...base, kind: 'notice', notice: 'interrupted' });
     return events;
   }
   if (entry.type === 'assistant' && Array.isArray(content)) {
     for (const block of content) {
       if (block.type === 'text' && block.text?.trim()) {
         events.push({ ...base, kind: 'assistant_msg', text: clip(block.text, MAX_EVENT_TEXT)! });
+      } else if (block.type === 'thinking' && typeof (block as { thinking?: unknown }).thinking === 'string') {
+        const text = clip((block as { thinking: string }).thinking, MAX_EVENT_TEXT);
+        if (text) events.push({ ...base, kind: 'thinking', text });
       } else if (block.type === 'tool_use' && block.name) {
         if (block.id) toolNames.set(block.id, block.name);
         const summary = clip(toolSummary(block.name, block.input, locale), 300);
-        events.push({ ...base, kind: 'tool_call', tool: { name: block.name, ...(summary ? { summary } : {}) } });
+        const detail = claudeToolDetail(block.name, block.input);
+        events.push({
+          ...base,
+          kind: 'tool_call',
+          tool: { name: block.name, ...(summary ? { summary } : {}), ...(block.id ? { callId: block.id } : {}), ...(detail ? { detail } : {}) },
+        });
       }
     }
   }

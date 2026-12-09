@@ -1,32 +1,15 @@
 import type { PendingInteraction, PendingQuestionItem, Session } from '@agent-relay/protocol';
-import * as Haptics from 'expo-haptics';
+import { Check, ClipboardList, MessageCircleQuestionMark, ShieldCheck } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { haptic } from '../haptics';
 import { useT } from '../i18n';
-import { Markdown } from './Markdown';
 import { useRelay } from '../relay/RelayProvider';
-import { useTheme, type Theme } from '../theme';
+import { mono, radius, space, type, useTheme } from '../theme';
+import { Markdown } from './Markdown';
+import { Button } from './ui';
 
 const OTHER = '__other__';
-
-function haptic(ok: boolean) {
-  if (Platform.OS === 'web') return;
-  void Haptics.notificationAsync(ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error);
-}
-
-function Chip({ label, description, selected, onPress, t }: { label: string; description?: string; selected: boolean; onPress: () => void; t: Theme }) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected }}
-      style={[styles.option, { borderColor: selected ? t.accent : t.line, backgroundColor: selected ? t.accentSoft : t.card }]}
-    >
-      <Text style={[styles.optionLabel, { color: selected ? t.accent : t.text }]}>{label}</Text>
-      {description ? <Text style={[styles.optionDesc, { color: t.muted }]}>{description}</Text> : null}
-    </Pressable>
-  );
-}
 
 /** Choices for one question: option labels and/or the free-text sentinel. */
 type Choice = { picked: string[]; other: string };
@@ -38,109 +21,144 @@ function answerText(q: PendingQuestionItem, choice: Choice | undefined): string 
   return q.multiSelect ? parts.join(', ') : (parts[0] ?? '');
 }
 
+function Option({ label, description, selected, multi, onPress }: { label: string; description?: string; selected: boolean; multi: boolean; onPress: () => void }) {
+  const t = useTheme();
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole={multi ? 'checkbox' : 'radio'}
+      accessibilityState={{ checked: selected }}
+      style={({ pressed }) => [styles.option, { borderColor: selected ? t.accent : t.line, backgroundColor: selected ? t.accentSoft : pressed ? t.pressed : t.card }]}
+    >
+      <View style={[multi ? styles.box : styles.radio, { borderColor: selected ? t.accent : t.faint, backgroundColor: selected ? t.accent : 'transparent' }]}>
+        {selected ? <Check size={12} color="#fff" strokeWidth={3} /> : null}
+      </View>
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={[type.body, { color: t.text, fontWeight: '500' }]}>{label}</Text>
+        {description ? <Text style={[type.small, { color: t.muted }]}>{description}</Text> : null}
+      </View>
+    </Pressable>
+  );
+}
+
 /**
- * The thing the agent is waiting on, pinned above the composer. Render it with
- * `key={pending.id}`, so a new interaction starts with a clean form.
+ * What the agent is waiting on, above the composer: questions (one at a time), a plan to approve,
+ * or a tool to allow. Render it with `key={pending.id}` so a new interaction starts clean.
  */
 export function PendingCard({ session, pending }: { session: Session; pending: PendingInteraction }) {
   const t = useTheme();
   const tr = useT();
   const { act } = useRelay();
+  const { height } = useWindowDimensions();
   const [choices, setChoices] = useState<Record<number, Choice>>({});
+  const [step, setStep] = useState(0);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const agent = session.source === 'antigravity' ? 'Antigravity' : session.agent === 'claude' ? 'Claude' : session.agent;
 
   const run = async (request: Parameters<typeof act>[0]) => {
+    haptic.select();
     setBusy(true);
     setError(null);
     const result = await act(request);
     setBusy(false);
-    haptic(result.ok);
-    if (!result.ok) setError(result.error ?? tr('pending.failed'));
-    // On success the card disappears when the Mac withdraws the pending item.
+    if (!result.ok) {
+      haptic.error();
+      setError(result.error ?? tr('pending.failed'));
+    }
+    // On success the card goes away when the Mac withdraws the pending item.
   };
 
   if (pending.kind === 'question') {
-    const answers = pending.questions.map((q, i) => answerText(q, choices[i]));
+    const questions = pending.questions;
+    const q = questions[step]!;
+    const answers = questions.map((item, i) => answerText(item, choices[i]));
     const complete = answers.every((a) => a.length > 0);
-    const toggle = (i: number, q: PendingQuestionItem, value: string) =>
+    const last = step === questions.length - 1;
+    const pick = (value: string) => {
+      haptic.select();
       setChoices((prev) => {
-        const cur = prev[i] ?? { picked: [], other: '' };
+        const cur = prev[step] ?? { picked: [], other: '' };
         const has = cur.picked.includes(value);
         const picked = q.multiSelect ? (has ? cur.picked.filter((p) => p !== value) : [...cur.picked, value]) : has ? [] : [value];
-        return { ...prev, [i]: { ...cur, picked } };
+        return { ...prev, [step]: { ...cur, picked } };
       });
+      // A single choice moves on to the next question.
+      if (!q.multiSelect && value !== OTHER && !last) setTimeout(() => setStep((s) => Math.min(s + 1, questions.length - 1)), 180);
+    };
+    const picked = choices[step]?.picked ?? [];
     return (
-      <View style={[styles.card, { backgroundColor: t.warnSoft, borderColor: t.warn }]}>
-        <Text style={[styles.kicker, { color: t.warn }]}>{tr('pending.question')}</Text>
-        {pending.heldForPhone ? (
-          <Text style={[styles.note, { color: t.muted }]}>{tr('pending.heldForPhone')}</Text>
-        ) : null}
-        <ScrollView style={{ maxHeight: 360 }} keyboardShouldPersistTaps="handled">
-          {pending.questions.map((q, i) => (
-            <View key={i} style={styles.question}>
-              {q.header ? <Text style={[styles.header, { color: t.muted }]}>{q.header}</Text> : null}
-              <Text style={[styles.questionText, { color: t.text }]}>{q.question}</Text>
-              {q.multiSelect ? <Text style={[styles.note, { color: t.muted }]}>{tr('pending.multiSelect')}</Text> : null}
-              <View style={styles.options}>
-                {q.options.map((o) => (
-                  <Chip
-                    key={o.label}
-                    t={t}
-                    label={o.label}
-                    {...(o.description ? { description: o.description } : {})}
-                    selected={choices[i]?.picked.includes(o.label) ?? false}
-                    onPress={() => toggle(i, q, o.label)}
-                  />
-                ))}
-                <Chip t={t} label={tr('pending.other')} selected={choices[i]?.picked.includes(OTHER) ?? false} onPress={() => toggle(i, q, OTHER)} />
-              </View>
-              {choices[i]?.picked.includes(OTHER) ? (
-                <TextInput
-                  value={choices[i]?.other ?? ''}
-                  onChangeText={(other) => setChoices((prev) => ({ ...prev, [i]: { picked: prev[i]?.picked ?? [OTHER], other } }))}
-                  placeholder={tr('pending.otherPlaceholder')}
-                  placeholderTextColor={t.faint}
-                  multiline
-                  style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
-                />
-              ) : null}
-            </View>
+      <View style={[styles.card, { backgroundColor: t.card, borderColor: t.line }]}>
+        <View style={styles.head}>
+          <MessageCircleQuestionMark size={17} color={t.attention} />
+          <Text style={[type.small, { flex: 1, color: t.attention, fontWeight: '600' }]}>{tr('pending.asks', { agent })}</Text>
+          {questions.length > 1 ? <Text style={[type.meta, { color: t.muted }]}>{tr('pending.step', { n: step + 1, total: questions.length })}</Text> : null}
+        </View>
+        {pending.heldForPhone ? <Text style={[type.small, { color: t.muted }]}>{tr('pending.heldForPhone')}</Text> : null}
+        <ScrollView style={{ maxHeight: height * 0.42 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm }}>
+          {q.header ? <Text style={[type.meta, { color: t.muted }]}>{q.header}</Text> : null}
+          <Text style={[type.chat, { color: t.text, fontWeight: '600' }]}>{q.question}</Text>
+          {q.multiSelect ? <Text style={[type.small, { color: t.muted }]}>{tr('pending.multiSelect')}</Text> : null}
+          {q.options.map((o) => (
+            <Option key={o.label} label={o.label} {...(o.description ? { description: o.description } : {})} selected={picked.includes(o.label)} multi={q.multiSelect} onPress={() => pick(o.label)} />
           ))}
+          <Option label={tr('pending.other')} selected={picked.includes(OTHER)} multi={q.multiSelect} onPress={() => pick(OTHER)} />
+          {picked.includes(OTHER) ? (
+            <TextInput
+              value={choices[step]?.other ?? ''}
+              onChangeText={(other) => setChoices((prev) => ({ ...prev, [step]: { picked: prev[step]?.picked ?? [OTHER], other } }))}
+              placeholder={tr('pending.otherPlaceholder')}
+              placeholderTextColor={t.faint}
+              multiline
+              autoFocus
+              style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.bg }]}
+            />
+          ) : null}
         </ScrollView>
-        {error ? <Text style={[styles.error, { color: t.bad }]}>{error}</Text> : null}
-        <Pressable
-          disabled={!complete || busy}
-          onPress={() =>
-            void run({
-              type: 'answer',
-              sessionId: session.id,
-              pendingId: pending.id,
-              answers: Object.fromEntries(pending.questions.map((q, i) => [q.question, answers[i]!])),
-            })
-          }
-          style={[styles.primary, { backgroundColor: t.accent, opacity: !complete || busy ? 0.5 : 1 }]}
-          accessibilityRole="button"
-        >
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{tr('pending.submit')}</Text>}
-        </Pressable>
+        {error ? <Text style={[type.small, { color: t.bad }]}>{error}</Text> : null}
+        <View style={styles.actions}>
+          {step > 0 ? <Button title={tr('pending.previous')} kind="secondary" onPress={() => setStep((s) => s - 1)} /> : null}
+          {last ? (
+            <Button
+              title={tr('pending.submit')}
+              style={{ flex: 1 }}
+              busy={busy}
+              disabled={!complete}
+              onPress={() =>
+                void run({
+                  type: 'answer',
+                  sessionId: session.id,
+                  pendingId: pending.id,
+                  answers: Object.fromEntries(questions.map((item, i) => [item.question, answers[i]!])),
+                })
+              }
+            />
+          ) : (
+            <Button title={tr('pending.next')} style={{ flex: 1 }} disabled={!answers[step]} onPress={() => setStep((s) => s + 1)} />
+          )}
+        </View>
       </View>
     );
   }
 
-  const title = pending.kind === 'plan' ? tr('pending.planTitle') : tr('pending.toolTitle', { tool: pending.toolName });
-  const body = pending.kind === 'plan' ? pending.plan : pending.summary;
+  const plan = pending.kind === 'plan';
+  const Icon = plan ? ClipboardList : ShieldCheck;
   return (
-    <View style={[styles.card, { backgroundColor: t.warnSoft, borderColor: t.warn }]}>
-      <Text style={[styles.kicker, { color: t.warn }]}>{title}</Text>
-      <ScrollView style={[styles.bodyBox, { backgroundColor: t.card, borderColor: t.line }]} nestedScrollEnabled>
-        {pending.kind === 'plan' ? (
-          <Markdown text={body} />
+    <View style={[styles.card, { backgroundColor: t.card, borderColor: t.line }]}>
+      <View style={styles.head}>
+        <Icon size={17} color={t.attention} />
+        <Text style={[type.small, { flex: 1, color: t.attention, fontWeight: '600' }]}>
+          {plan ? tr('pending.planTitle') : tr('pending.toolTitle', { tool: pending.toolName })}
+        </Text>
+      </View>
+      <ScrollView style={[styles.body, { maxHeight: height * (rejecting ? 0.22 : 0.4), backgroundColor: t.bg, borderColor: t.line }]} nestedScrollEnabled>
+        {plan ? (
+          <Markdown text={pending.plan} size="body" />
         ) : (
-          <Text selectable style={[styles.mono, { color: t.text }]}>
-            {body}
+          <Text selectable style={{ fontFamily: mono, fontSize: 13, lineHeight: 19, color: t.text }}>
+            {pending.summary}
           </Text>
         )}
       </ScrollView>
@@ -152,53 +170,53 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
           placeholderTextColor={t.faint}
           multiline
           autoFocus
-          style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
+          style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.bg }]}
         />
       ) : null}
-      {error ? <Text style={[styles.error, { color: t.bad }]}>{error}</Text> : null}
-      <View style={styles.row}>
-        <Pressable
+      {error ? <Text style={[type.small, { color: t.bad }]}>{error}</Text> : null}
+      <View style={styles.actions}>
+        <Button
+          title={rejecting ? tr('pending.confirmReject') : plan ? tr('pending.keepPlanning') : tr('pending.deny')}
+          kind={rejecting ? 'destructive' : 'secondary'}
+          busy={busy && rejecting}
           disabled={busy}
           onPress={() => {
             if (!rejecting) return setRejecting(true);
             void run({ type: 'decide', sessionId: session.id, pendingId: pending.id, allow: false, ...(reason.trim() ? { message: reason.trim() } : {}) });
           }}
-          style={[styles.secondary, { borderColor: t.bad, backgroundColor: t.card }]}
-          accessibilityRole="button"
-        >
-          <Text style={{ color: t.bad, fontWeight: '600' }}>{rejecting ? tr('pending.confirmReject') : tr('pending.reject')}</Text>
-        </Pressable>
-        <Pressable
+        />
+        <Button
+          title={plan ? tr('pending.approvePlan') : tr('pending.allow')}
+          style={{ flex: 1 }}
+          busy={busy && !rejecting}
           disabled={busy}
           onPress={() => void run({ type: 'decide', sessionId: session.id, pendingId: pending.id, allow: true })}
-          style={[styles.primary, styles.flex, { backgroundColor: t.accent, opacity: busy ? 0.5 : 1 }]}
-          accessibilityRole="button"
-        >
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>{pending.kind === 'plan' ? tr('pending.approvePlan') : tr('pending.allow')}</Text>}
-        </Pressable>
+        />
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { marginHorizontal: 12, marginBottom: 8, borderRadius: 14, borderWidth: 1, padding: 12, gap: 8 },
-  kicker: { fontSize: 14, fontWeight: '700' },
-  note: { fontSize: 12, lineHeight: 17 },
-  question: { gap: 6, marginBottom: 10 },
-  header: { fontSize: 12, fontWeight: '600' },
-  questionText: { fontSize: 16, fontWeight: '600', lineHeight: 22 },
-  options: { gap: 6 },
-  option: { borderWidth: 1, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 9 },
-  optionLabel: { fontSize: 15, fontWeight: '600' },
-  optionDesc: { fontSize: 12, marginTop: 2, lineHeight: 17 },
-  input: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10, fontSize: 15 },
-  bodyBox: { maxHeight: 260, borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10 },
-  mono: { fontSize: 13, lineHeight: 19, fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }) },
-  error: { fontSize: 13 },
-  row: { flexDirection: 'row', gap: 10 },
-  flex: { flex: 1 },
-  primary: { height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18 },
-  primaryText: { color: '#fff', fontSize: 16, fontWeight: '700' },
-  secondary: { height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 18, borderWidth: 1 },
+  card: {
+    marginHorizontal: space.md,
+    marginBottom: space.sm,
+    borderRadius: radius.floating - 4,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: space.lg,
+    gap: space.md,
+    borderCurve: 'continuous',
+    shadowColor: '#000',
+    shadowOpacity: 0.08,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  head: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  option: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md, borderWidth: 1, borderRadius: radius.control, padding: space.md, borderCurve: 'continuous' },
+  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  box: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
+  input: { minHeight: 44, maxHeight: 120, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, padding: space.md, fontSize: 16 },
+  body: { borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, padding: space.md },
+  actions: { flexDirection: 'row', gap: space.sm },
 });
