@@ -12,11 +12,12 @@ import { PendingCard } from '../../components/PendingCard';
 import { ActionSheet, Sheet } from '../../components/Sheet';
 import { StatusDot } from '../../components/SessionRow';
 import { useToast } from '../../components/Toast';
-import { previousTodoLists, TranscriptContext, TranscriptRow, type TranscriptInfo } from '../../components/Transcript';
+import { previousTodoLists, TranscriptContext, TranscriptRow, TranscriptSkeleton, type TranscriptInfo } from '../../components/Transcript';
 import { Button, IconButton, NavBar, StateView } from '../../components/ui';
 import { agentName, statusLabel } from '../../format';
 import { useT } from '../../i18n';
 import { useHistory, useNow, useRelay, useSession } from '../../relay/RelayProvider';
+import { writeCached } from '../../relay/history-cache';
 import { useSessionOptions } from '../../relay/session-options';
 import { radius, space, type, useTheme } from '../../theme';
 import { buildRows, keyEvents, type Row } from '../../transcript';
@@ -26,7 +27,7 @@ export default function SessionScreen() {
   const tr = useT();
   const toast = useToast();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { watch, connection, loadOlder, readSession } = useRelay();
+  const { watch, connection, loadOlder, readSession, store } = useRelay();
   const session = useSession(id);
   const history = useHistory(id);
   const insets = useSafeAreaInsets();
@@ -34,7 +35,7 @@ export default function SessionScreen() {
   const [menu, setMenu] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const { act } = useRelay();
-  const { options, set: setOption } = useSessionOptions(id, Boolean(session?.canSend));
+  const { options, pending: optionsPending, set: setOption } = useSessionOptions(id, Boolean(session?.canSend));
   const modelLabel = options?.models?.find((m) => m.id === options.model)?.label ?? options?.model;
   const now = useNow(10_000);
 
@@ -56,6 +57,21 @@ export default function SessionScreen() {
       watch(id);
       return () => watch(null);
     }, [id, watch]),
+  );
+
+  // Keep what the Mac sent for next time: the session then opens at once while the Mac sends only
+  // what changed. Written a moment after the updates settle, and when the screen closes.
+  useEffect(() => {
+    if (!history || history.cached) return;
+    const timer = setTimeout(() => writeCached(id, { history: { events: history.events, hasMore: history.hasMore, stable: history.stable } }), 2_000);
+    return () => clearTimeout(timer);
+  }, [id, history]);
+  useEffect(
+    () => () => {
+      const last = store.history(id);
+      if (last && !last.cached) writeCached(id, { history: { events: last.events, hasMore: last.hasMore, stable: last.stable } });
+    },
+    [id, store],
   );
 
   // A new question or approval needs the screen: put the keyboard away.
@@ -168,7 +184,11 @@ export default function SessionScreen() {
               {session?.noHistory ? (
                 <StateView body={tr('session.noHistory')} />
               ) : !history ? (
-                <StateView loading={connection.status === 'online'} body={connection.status === 'online' ? undefined : tr('session.waitingMac')} />
+                connection.status === 'online' || connection.status === 'connecting' ? (
+                  <TranscriptSkeleton />
+                ) : (
+                  <StateView body={tr('session.waitingMac')} />
+                )
               ) : (
                 <View style={{ flex: 1 }}>
                   <FlatList
@@ -228,7 +248,7 @@ export default function SessionScreen() {
           <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.desktopOnly')}</Text>
         ) : null}
         {session?.canSend ? (
-          <Composer session={session} bottomInset={insets.bottom} options={options} setOption={setOption} />
+          <Composer session={session} bottomInset={insets.bottom} options={options} optionsPending={optionsPending} setOption={setOption} />
         ) : (
           <View style={[styles.readOnly, { borderColor: t.line, paddingBottom: space.md + insets.bottom }]}>
             <Text style={[type.small, { color: t.muted, textAlign: 'center' }]}>

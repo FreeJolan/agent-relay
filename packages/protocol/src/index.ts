@@ -48,6 +48,11 @@ export interface Session {
   canSend?: true;
   /** Something the agent is waiting on that the phone can answer. Overrides `status`. */
   pending?: PendingInteraction;
+  /**
+   * The agent did something nobody has looked at yet. Orca chats: Orca's own unread state (reading
+   * on the desktop or the phone clears it for both). Other sources: since a phone last opened it.
+   */
+  unread?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -156,6 +161,9 @@ export type PhoneFeature = 'rich-history';
 /** An image the Mac can send on request. `id` is opaque to the phone and only valid within its session. */
 export interface EventImage {
   id: string;
+  /** Pixel size of the original, when known: the phone sizes the placeholder before it loads. */
+  width?: number;
+  height?: number;
 }
 
 /** What `read_image` asks for: an image of an event, or an image file a reply links to (Markdown `![](path)`). */
@@ -302,8 +310,12 @@ export type PhoneRequest =
   | { type: 'list_sessions'; reqId: string }
   /** `before`: return events older than this seq (only when the last history was `stable`). */
   | { type: 'read_session'; reqId: string; sessionId: string; limit?: number; before?: number }
-  /** The session whose detail screen is open (null = none). Its history is pushed when it changes. */
-  | { type: 'watch_session'; sessionId: string | null }
+  /**
+   * The session whose detail screen is open (null = none). Its history is pushed when it changes.
+   * `have`: what the phone already holds of it (`describeHistory`), so the first push is only
+   * what changed (a `from` delta, or a full window with `reset`).
+   */
+  | { type: 'watch_session'; sessionId: string | null; have?: string }
   /**
    * Send a user message. `clientMsgId` makes retries safe: the Mac answers a
    * repeated id with the first result instead of sending again.
@@ -356,7 +368,9 @@ export type PhoneRequest =
   /** Compacts the conversation (Claude's /compact). Answered with action_result. */
   | { type: 'compact_session'; reqId: string; sessionId: string }
   /** Renames the session. Answered with action_result. */
-  | { type: 'rename_session'; reqId: string; sessionId: string; name: string };
+  | { type: 'rename_session'; reqId: string; sessionId: string; name: string }
+  /** Marks the session read or unread (Orca chats: in Orca too). Answered with action_result. */
+  | { type: 'mark_read'; reqId: string; sessionId: string; read: boolean };
 
 export type MacMessage =
   | {
@@ -388,6 +402,8 @@ export type MacMessage =
        * from this seq on; older events stay.
        */
       from?: number;
+      /** The phone's copy (`watch_session.have`) could not be continued: replace all of it. */
+      reset?: true;
     }
   | { type: 'targets'; reqId: string; targets: LaunchTargets }
   | { type: 'changes'; reqId: string; sessionId: string; changes: SessionChanges }
@@ -475,3 +491,5 @@ export type RelayToMac =
 
 // The Mac publishes `RelayToPhone` frames of type `msg` to `phoneChannel(deviceId)`;
 // the relay forwards them to the phone verbatim.
+
+export * from './history-sync';

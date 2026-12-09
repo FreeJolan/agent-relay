@@ -1,6 +1,6 @@
 # Agent Relay
 
-Watch and drive the coding agents running on your Mac from your phone. See every session live, send messages and images, pick the model, answer the agents' questions and approve their plans, start new tasks, stop a run, and review what changed, all end-to-end encrypted through a relay you host yourself.
+Watch and drive the coding agents running on your Mac from your phone. See every session live with what's unread (in step with Orca's desktop), send messages and images, pick the model, answer the agents' questions and approve their plans, start new tasks, stop a run, and review what changed, all end-to-end encrypted through a relay you host yourself.
 
 Supported agents:
 

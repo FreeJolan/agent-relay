@@ -16,6 +16,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventImage, SessionEvent } from '@agent-relay/protocol';
+import { base64ImageSize, sizeFields } from '../image-size';
 import { LocalizedError, m, render, type Locale } from '../i18n';
 import { readLineAt, type ImageSource } from '../images';
 import { claudeToolDetail } from './tool-detail';
@@ -237,13 +238,13 @@ export function entryToEvents(sessionId: string, offset: number, entry: Entry, t
         if (text && INTERRUPTED.test(text)) interrupted = true;
         else if (text) texts.push(text);
       } else if (block.type === 'image' && isEmbeddedImage(block)) {
-        images.push({ id: imageId(offset, index) });
+        images.push({ id: imageId(offset, index), ...sizeFields(base64ImageSize(block.source!.data!)) });
       } else if (block.type === 'tool_result') {
         const name = toolNames.get(block.tool_use_id ?? '') ?? 'tool';
         const full = resultText(block.content, locale)?.trim();
         const text = clip(full, MAX_RESULT_TEXT);
         const shots = Array.isArray(block.content)
-          ? (block.content as Block[]).flatMap((inner, i) => (inner.type === 'image' && isEmbeddedImage(inner) ? [{ id: imageId(offset, index, i) }] : []))
+          ? (block.content as Block[]).flatMap((inner, i) => (inner.type === 'image' && isEmbeddedImage(inner) ? [{ id: imageId(offset, index, i), ...sizeFields(base64ImageSize(inner.source!.data!)) }] : []))
           : [];
         events.push({
           ...base,

@@ -13,6 +13,7 @@
 - **New task:** `orca agent launch --surface chat` in a workspace you pick, with an optional model and effort (`--model`, `--effort`; the models come from `orca agent models`).
 - **Stop:** Orca's own Stop (an interrupt of the running turn) through the runtime RPC. If Orca's RPC can't be reached, the phone falls back to a "stop now" message with `--now`, and the agent ends its turn after the current step.
 - **Changes:** the session's worktree: uncommitted files with line counts, a per-file diff, and the last commits.
+- **Read and unread:** Orca's own state, so the phone and the desktop agree. The daemon reads the desktop's verdict from `worktree.ps` (Orca publishes it while one of its own phone apps is paired) or, without one, applies Orca's rule to its read marks (`agentActivity.marks`: a turn that began after the chat was last read). Opening a chat on the phone, or marking it read or unread, goes through `agentActivity.setRead`, the call Orca's own app makes; marking unread needs Orca's window to be open.
 
 Messages to agents in Orca terminals are not supported: typing into a terminal whose agent has exited would run the text in the shell.
 
@@ -27,6 +28,7 @@ The Antigravity desktop app must be running for sending, stopping and new tasks;
 - **Stop:** `CancelCascadeInvocation` on the app's language server, the same call as its stop button.
 - **Artifacts:** the conversation's Markdown documents and browser screenshots (images are downscaled to 1080 px JPEG).
 - **Images** you uploaded and screenshots its steps took show in the conversation, like Claude's; so do the model's reasoning and which model answered.
+- **Read and unread:** Antigravity has no read state, so the daemon keeps one in `~/.agent-relay/read-state.json`: a conversation is unread when it changed after a phone last opened it (or was marked unread). Conversations from before the first run count as read. Codex threads work the same way.
 
 ## Codex desktop (read-only)
 

@@ -6,11 +6,12 @@ import {
   type HistoryView,
   type PairedMachine,
 } from '@agent-relay/client';
-import type { HealthReport, MacMessage, PhoneRequest, Session, SourceError } from '@agent-relay/protocol';
+import { describeHistory, type HealthReport, type MacMessage, type PhoneRequest, type Session, type SourceError } from '@agent-relay/protocol';
 import Constants from 'expo-constants';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useI18n, type T } from '../i18n';
+import { clearCached, readCached } from './history-cache';
 import { clearMachine, loadMachine, saveMachine } from './storage';
 
 const APP_VERSION = Constants.expoConfig?.version ?? '0.0.0';
@@ -28,7 +29,9 @@ type WithoutReqId<T> = T extends unknown ? Omit<T, 'reqId'> : never;
 type ActionRequest = WithoutReqId<
   Extract<
     PhoneRequest,
-    { type: 'send_message' | 'answer' | 'decide' | 'create_session' | 'stop_session' | 'upload_image' | 'compact_session' | 'rename_session' }
+    {
+      type: 'send_message' | 'answer' | 'decide' | 'create_session' | 'stop_session' | 'upload_image' | 'compact_session' | 'rename_session' | 'mark_read';
+    }
   >
 >;
 type QueryRequest = WithoutReqId<
@@ -53,6 +56,8 @@ interface RelayContextValue {
   unpair(): Promise<void>;
   refresh(): boolean;
   watch(sessionId: string | null): void;
+  /** Shows the phone's copy of a session (from last time) before it opens. */
+  prime(sessionId: string): void;
   readSession(sessionId: string, limit?: number): boolean;
   /** Ask for the page before the oldest event held. False if there is nothing to ask for. */
   loadOlder(sessionId: string): boolean;
@@ -99,12 +104,17 @@ export function RelayProvider({ children }: { children: ReactNode }) {
       version: APP_VERSION,
       locale: localeRef.current,
       features: ['rich-history'],
+      describeHeld: (sessionId) => {
+        const held = store.history(sessionId);
+        return held?.stable && held.events.length ? describeHistory(held.events) : undefined;
+      },
       onStatus: (info) => {
         setConnection(info);
         if (info.status === 'not_paired') {
           // Revoked on the Mac (or keys no longer match): wipe the keys and everything shown,
           // so a lost or shared phone keeps nothing once it is revoked.
           store.clear();
+          clearCached();
           void clearMachine().finally(() => {
             setWasUnpaired(true);
             setMachine(null);
@@ -141,6 +151,7 @@ export function RelayProvider({ children }: { children: ReactNode }) {
       const paired = await pair(code, { deviceName, locale: localeRef.current });
       await saveMachine(paired);
       store.clear();
+      clearCached();
       setWasUnpaired(false);
       setMachine(paired);
     },
@@ -151,6 +162,7 @@ export function RelayProvider({ children }: { children: ReactNode }) {
     clientRef.current?.stop();
     await clearMachine();
     store.clear();
+    clearCached();
     setMachine(null);
     setConnection({ status: 'stopped' });
   }, [store]);
@@ -162,7 +174,25 @@ export function RelayProvider({ children }: { children: ReactNode }) {
     () => clientRef.current?.request({ type: 'list_sessions', reqId: `refresh-${Date.now()}` }) ?? false,
     [],
   );
-  const watch = useCallback((sessionId: string | null) => clientRef.current?.watch(sessionId), []);
+  // A session about to open: show the phone's copy from last time (if any) on its first frame.
+  const prime = useCallback(
+    (sessionId: string) => {
+      if (store.history(sessionId)) return;
+      const cached = readCached(sessionId)?.history;
+      if (cached) store.seedHistory(sessionId, cached);
+    },
+    [store],
+  );
+  // Tell the Mac what the phone holds of the session, so it sends only what changed.
+  const watch = useCallback(
+    (sessionId: string | null) => {
+      if (!sessionId) return clientRef.current?.watch(null);
+      prime(sessionId);
+      const held = store.history(sessionId);
+      clientRef.current?.watch(sessionId, held?.stable && held.events.length ? describeHistory(held.events) : undefined);
+    },
+    [prime, store],
+  );
   const readSession = useCallback(
     (sessionId: string, limit = 50) =>
       clientRef.current?.request({ type: 'read_session', reqId: `read-${Date.now()}`, sessionId, limit }) ?? false,
@@ -224,8 +254,8 @@ export function RelayProvider({ children }: { children: ReactNode }) {
 
   const unpairedNotice = wasUnpaired ? t('relay.unpaired') : null;
   const value = useMemo<RelayContextValue>(
-    () => ({ loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, readSession, loadOlder, act, query }),
-    [loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, readSession, loadOlder, act, query],
+    () => ({ loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, prime, readSession, loadOlder, act, query }),
+    [loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, prime, readSession, loadOlder, act, query],
   );
 
   return <RelayContext.Provider value={value}>{children}</RelayContext.Provider>;

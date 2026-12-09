@@ -67,3 +67,19 @@ describe('usage accounting', () => {
     }
   });
 });
+
+describe('Upstash commands', () => {
+  it('give up on a server that never answers instead of hanging', async () => {
+    const { createServer } = await import('node:http');
+    // Accepts the request and never responds, like a connection the network silently dropped.
+    const server = createServer(() => {});
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as { port: number };
+    const redis = new Upstash({ url: `http://127.0.0.1:${port}`, token: 't', timeoutMs: 200 });
+    const started = Date.now();
+    await expect(redis.publish('c', 'x')).rejects.toThrow(/timed out/);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    server.closeAllConnections();
+    server.close();
+  });
+});

@@ -51,7 +51,8 @@ export function loadImage(query: Query, sessionId: string, ref: ImageRef): Promi
   let pending = inflight.get(key);
   if (!pending) {
     pending = slot(async () => {
-      const reply = await query({ type: 'read_image', sessionId, image: ref });
+      // Only the reference itself (history images also carry their size).
+      const reply = await query({ type: 'read_image', sessionId, image: 'id' in ref ? { id: ref.id } : { path: ref.path } });
       if (reply.type !== 'image') throw new Error('unexpected reply');
       const image = { uri: reply.dataUrl, width: reply.width, height: reply.height };
       remember(key, image);

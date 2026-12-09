@@ -2,6 +2,12 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.9.0 — 2026-12-09
+
+- **Read and unread**: sessions with something new show a blue dot and a bold title, and the "Unread" filter lists them. Claude chats in Orca share Orca's own unread state: reading a chat on the phone clears it on the desktop, and the other way round. For Antigravity and Codex the Mac keeps track. Long-press a session to mark it read or unread.
+- **Conversations open faster**: the phone keeps the conversations you opened recently and shows them at once, even after the app restarts, while the Mac sends only what changed. A first visit shows the conversation's outline instead of a spinner, and images keep their size while they load.
+- **Steadier connection**: a message to the phone stuck on a dropped network connection is retried after a few seconds instead of holding up everything behind it for minutes, and the Mac notices a dead connection sooner while the app is open.
+
 ## 0.8.1 — 2026-12-09
 
 - **What's new, in the app**: when an update is available, Settings shows what changed since your version, and Settings → Updates → Changelog lists every release. After an update, the home screen offers a look at what's new.

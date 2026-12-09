@@ -11,9 +11,10 @@
 import { open, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventImage, ImageRef, Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
+import { fileImageSize, sizeFields } from '../image-size';
 import { LocalizedError, m } from '../i18n';
 import { resolveLinkedImage, type ImageSource } from '../images';
 import { antigravityToolDetail } from './tool-detail';
@@ -133,7 +134,9 @@ function cleanResult(text: string | undefined): string | undefined {
 /** `EventImage.id` of a step's image: `<step index>.<media index>`. */
 function stepImages(step: TranscriptStep): EventImage[] | undefined {
   const images = (step.media ?? []).flatMap((media, i) =>
-    media.uri && (media.mime_type ?? '').startsWith('image/') && step.step_index !== undefined ? [{ id: `${step.step_index}.${i}` }] : [],
+    media.uri && (media.mime_type ?? '').startsWith('image/') && step.step_index !== undefined
+      ? [{ id: `${step.step_index}.${i}`, ...(isAbsolute(mediaPath(media.uri)) ? sizeFields(fileImageSize(mediaPath(media.uri))) : {}) }]
+      : [],
   );
   return images.length ? images : undefined;
 }

@@ -80,6 +80,38 @@ describe('SessionStore history paging', () => {
     expect(store.history('b')!.hasMore).toBe(true);
   });
 
+  it("shows the phone's copy until the Mac continues or replaces it", () => {
+    const store = new SessionStore();
+    store.seedHistory('a', { events: [ev(10), ev(20, 'working')], hasMore: true, stable: true });
+    expect(store.history('a')!.cached).toBe(true);
+    // A seed never overwrites what the Mac already sent.
+    store.seedHistory('a', { events: [ev(1)], hasMore: false, stable: true });
+    expect(store.history('a')!.events.map((e) => e.seq)).toEqual([10, 20]);
+    // The Mac continues it from seq 20 (it changed) ...
+    store.apply({ type: 'history', sessionId: 'a', events: [ev(20, 'done'), ev(30)], hasMore: true, stable: true, from: 20 });
+    let h = store.history('a')!;
+    expect(h.events.map((e) => `${e.seq}:${e.text}`)).toEqual(['10:e10', '20:done', '30:e30']);
+    expect(h.cached).toBeUndefined();
+    // ... or, when the copy is too old to continue, replaces all of it.
+    store.apply({ type: 'history', sessionId: 'a', events: [ev(90), ev(95)], hasMore: true, stable: true, reset: true });
+    h = store.history('a')!;
+    expect(h.events.map((e) => e.seq)).toEqual([90, 95]);
+    expect(h.hasMore).toBe(true);
+  });
+
+  it('replaces a copy that a plain window does not continue, so no hole is left', () => {
+    const store = new SessionStore();
+    // The phone's own copy, answered by a Mac that ignores `have` (0.8) with a plain window.
+    store.seedHistory('a', { events: [ev(10), ev(20)], hasMore: true, stable: true });
+    store.apply({ type: 'history', sessionId: 'a', events: [ev(90), ev(95)], hasMore: true, stable: true });
+    expect(store.history('a')!.events.map((e) => e.seq)).toEqual([90, 95]);
+    // A copy held from earlier that ends before the new window starts.
+    store.apply({ type: 'history', sessionId: 'b', events: [ev(10), ev(20)], hasMore: false, stable: true });
+    store.apply({ type: 'history', sessionId: 'b', events: [ev(90), ev(95)], hasMore: true, stable: true });
+    expect(store.history('b')!.events.map((e) => e.seq)).toEqual([90, 95]);
+    expect(store.history('b')!.hasMore).toBe(true);
+  });
+
   it('replaces unstable histories and ignores pages for them', () => {
     const store = new SessionStore();
     store.apply({ type: 'history', sessionId: 'a', events: [ev(0), ev(1)] });
