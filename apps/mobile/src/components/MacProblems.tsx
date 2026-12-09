@@ -21,7 +21,7 @@ export function MacProblems() {
       onPress={() => router.push('/health')}
       accessibilityRole="button"
       accessibilityLabel={tr('macProblems.a11y')}
-      style={[styles.card, { backgroundColor: severe ? t.badSoft : t.warnSoft }]}
+      style={({ pressed }) => [styles.card, { backgroundColor: severe ? t.badSoft : t.warnSoft, opacity: pressed ? 0.8 : 1 }]}
     >
       {items.slice(0, SHOWN).map((item) => (
         <View key={item.key} style={styles.item}>
@@ -44,7 +44,7 @@ export function MacProblems() {
 }
 
 const styles = StyleSheet.create({
-  card: { borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, gap: 8 },
+  card: { borderRadius: 16, paddingHorizontal: 16, paddingVertical: 12, gap: 8, borderCurve: 'continuous' },
   item: { gap: 2 },
   title: { fontSize: 13, fontWeight: '600' },
   detail: { fontSize: 13, lineHeight: 18 },

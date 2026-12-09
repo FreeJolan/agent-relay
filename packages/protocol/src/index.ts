@@ -137,7 +137,8 @@ export type ToolDetail =
    * `write`: the whole file was written (every line is '+').
    */
   | { kind: 'edit'; path: string; diff: string; added: number; removed: number; write?: true; truncated?: true }
-  | { kind: 'todos'; items: { text: string; status: 'pending' | 'in_progress' | 'completed' }[] }
+  /** `active`: what an in-progress task is doing right now (Claude's activeForm). */
+  | { kind: 'todos'; items: { text: string; status: 'pending' | 'in_progress' | 'completed'; active?: string }[] }
   | { kind: 'question'; questions: { question: string; options: string[] }[] }
   | { kind: 'plan'; plan: string }
   | { kind: 'agent'; description: string; agentType?: string }

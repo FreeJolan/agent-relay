@@ -3,7 +3,7 @@ import { router } from 'expo-router';
 import { relativeTime } from '../format';
 import { useT } from '../i18n';
 import { useNow, useRelay } from '../relay/RelayProvider';
-import { useTheme } from '../theme';
+import { radius, space, type, useTheme } from '../theme';
 
 /** Always-visible line: is the Mac reachable, and when did we last hear from it. */
 export function ConnectionBanner() {
@@ -40,12 +40,21 @@ export function ConnectionBanner() {
       break;
   }
 
+  // Online: one quiet line under the title. Anything else: a card that says what is going on.
+  if (connection.status === 'online') {
+    return (
+      <View style={styles.line}>
+        <View style={[styles.dot, { backgroundColor: dot }]} />
+        <Text style={[type.meta, { color: t.muted, flex: 1 }]} numberOfLines={1}>
+          {text}
+        </Text>
+      </View>
+    );
+  }
   const body = (
-    <View style={[styles.banner, { backgroundColor: t.card, borderColor: t.line }]}>
-      <View style={[styles.dot, { backgroundColor: dot }]} />
-      <Text style={[styles.text, { color: t.muted }]} numberOfLines={2}>
-        {text}
-      </Text>
+    <View style={[styles.banner, { backgroundColor: t.card }]}>
+      <View style={[styles.dot, { backgroundColor: dot, marginTop: 6 }]} />
+      <Text style={[type.small, { color: t.secondary, flex: 1 }]}>{text}</Text>
     </View>
   );
   if (connection.status === 'not_paired') {
@@ -59,15 +68,7 @@ export function ConnectionBanner() {
 }
 
 const styles = StyleSheet.create({
-  banner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
-  },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  banner: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderRadius: radius.card },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  text: { flex: 1, fontSize: 13 },
 });

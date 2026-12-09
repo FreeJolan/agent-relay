@@ -30,7 +30,7 @@ describe('tool details', () => {
           { content: 'Ship', activeForm: 'Shipping', status: 'pending' },
         ],
       }),
-    ).toEqual({ kind: 'todos', items: [{ text: 'Writing tests', status: 'in_progress' }, { text: 'Ship', status: 'pending' }] });
+    ).toEqual({ kind: 'todos', items: [{ text: 'Write tests', status: 'in_progress', active: 'Writing tests' }, { text: 'Ship', status: 'pending' }] });
     expect(claudeToolDetail('AskUserQuestion', { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] })).toEqual({
       kind: 'question',
       questions: [{ question: 'Which?', options: ['A', 'B'] }],

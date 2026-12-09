@@ -14,6 +14,7 @@ import { isSealed, SecureChannel } from '@agent-relay/crypto';
 import {
   PHONE_HEARTBEAT_MS,
   type MacMessage,
+  type PhoneFeature,
   type PhoneRequest,
   type PhoneToRelay,
   type PlainMacMessage,
@@ -55,6 +56,8 @@ export interface RelayClientOptions {
   helloRetryMs?: number;
   /** Language for text the Mac sends (health checks, errors). Change it with setLocale(). */
   locale?: UiLocale;
+  /** Optional protocol parts this app understands (sent in `hello`). */
+  features?: PhoneFeature[];
 }
 
 interface Conn {
@@ -300,7 +303,13 @@ export class RelayClient {
   }
 
   private sendHello(): void {
-    this.request({ type: 'hello', app: this.options.app, version: this.options.version, ...(this.options.locale ? { locale: this.options.locale } : {}) });
+    this.request({
+      type: 'hello',
+      app: this.options.app,
+      version: this.options.version,
+      ...(this.options.locale ? { locale: this.options.locale } : {}),
+      ...(this.options.features?.length ? { features: this.options.features } : {}),
+    });
     // If the Mac does not answer, retry hello at the shorter interval.
     this.scheduleHeartbeat(this.options.helloRetryMs ?? 10_000);
   }

@@ -9,7 +9,7 @@
  *   written live while a turn runs.
  */
 import { open, stat } from 'node:fs/promises';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,7 +17,7 @@ import type { EventImage, ImageRef, Session, SessionEvent, SessionStatus } from 
 import { LocalizedError, m } from '../i18n';
 import { resolveLinkedImage, type ImageSource } from '../images';
 import { antigravityToolDetail } from './tool-detail';
-import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
+import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, readOnlyDbUri, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
 export interface SummaryRow {
   conversation_id: string;
@@ -229,19 +229,8 @@ export function parseSteps(lines: string[]): TranscriptStep[] {
   return steps;
 }
 
-/**
- * How to open the summaries database. `immutable=1` makes SQLite skip the `-wal` file, which hides
- * conversations Antigravity has not checkpointed yet (a new conversation can stay there for hours).
- */
-export function summaryDbUri(dbPath: string): string {
-  let walSize = 0;
-  try {
-    walSize = statSync(`${dbPath}-wal`).size;
-  } catch {
-    // no WAL file
-  }
-  return walSize > 0 ? `file:${dbPath}?mode=ro` : `file:${dbPath}?mode=ro&immutable=1`;
-}
+/** How to open the summaries database (see readOnlyDbUri: a new conversation can sit in the WAL for hours). */
+export const summaryDbUri = readOnlyDbUri;
 
 export class AntigravityAdapter implements Adapter {
   readonly source = 'antigravity' as const;

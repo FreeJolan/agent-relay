@@ -19,7 +19,7 @@ import type { EventImage, SessionEvent } from '@agent-relay/protocol';
 import { LocalizedError, m, render, type Locale } from '../i18n';
 import { readLineAt, type ImageSource } from '../images';
 import { claudeToolDetail } from './tool-detail';
-import { clip, MAX_EVENT_TEXT } from './types';
+import { clip, MAX_EVENT_TEXT, readOnlyDbUri } from './types';
 
 const ORCA_DATA = join(homedir(), 'Library', 'Application Support', 'orca');
 const ORCA_DBS = ['agent-session-domain.db', 'agent-session-journal.db'].map((f) => join(ORCA_DATA, f));
@@ -46,7 +46,7 @@ function readRecord(orcaSessionId: string): OrcaRecord | undefined {
     if (!existsSync(path)) continue;
     let db: DatabaseSync | undefined;
     try {
-      db = new DatabaseSync(`file:${path}?mode=ro&immutable=1`, { readOnly: true });
+      db = new DatabaseSync(readOnlyDbUri(path), { readOnly: true });
       const row = db.prepare('select record_json from agent_session_records where session_id = ?').get(orcaSessionId) as
         | { record_json: string }
         | undefined;

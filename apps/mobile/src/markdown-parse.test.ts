@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { translatorFor } from './i18n/translate';
-import { parseBlocks, plainPreview } from './markdown-parse';
+import { parseBlocks, plainPreview, splitTableRow } from './markdown-parse';
 
 const en = translatorFor('en');
 
@@ -58,5 +58,10 @@ describe('plainPreview', () => {
         ],
       },
     ]);
+  });
+
+  it('splits table rows into cells', () => {
+    expect(splitTableRow('| a | b \\| c |  |')).toEqual(['a', 'b | c', '']);
+    expect(splitTableRow('x|y')).toEqual(['x', 'y']);
   });
 });

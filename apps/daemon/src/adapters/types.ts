@@ -61,3 +61,19 @@ export function statToken(paths: string[]): string {
     })
     .join('|');
 }
+
+/**
+ * How to open another app's SQLite database read-only. `immutable=1` never takes a lock the app
+ * could wait on, but SQLite then skips the `-wal` file, which hides rows the app has not
+ * checkpointed yet (new Orca sessions, new Antigravity conversations). While the WAL has data, open
+ * it as a normal reader instead (WAL readers never block the writer).
+ */
+export function readOnlyDbUri(dbPath: string): string {
+  let walSize = 0;
+  try {
+    walSize = statSync(`${dbPath}-wal`).size;
+  } catch {
+    // no WAL file
+  }
+  return walSize > 0 ? `file:${dbPath}?mode=ro` : `file:${dbPath}?mode=ro&immutable=1`;
+}

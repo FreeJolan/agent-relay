@@ -1,57 +1,68 @@
 import { MAX_MESSAGE_CHARS, type Session } from '@agent-relay/protocol';
-import * as Haptics from 'expo-haptics';
+import { ArrowUp, CornerDownRight, ListEnd, Square } from 'lucide-react-native';
 import { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
+import { haptic } from '../haptics';
 import { useT } from '../i18n';
 import { newClientMsgId, useRelay } from '../relay/RelayProvider';
-import { useTheme } from '../theme';
+import { radius, space, type, useTheme } from '../theme';
+import { ActionSheet } from './Sheet';
+import { useToast } from './Toast';
 
-/** Message box for a session the phone can write to. */
+/**
+ * Message box for a session the phone can write to. One round button: Send (↑), or Stop (■) while
+ * the agent works and the box is empty. While Claude works, a send queues after the turn; hold Send
+ * to steer the current turn instead.
+ */
 export function Composer({ session, bottomInset }: { session: Session; bottomInset: number }) {
   const t = useTheme();
   const tr = useT();
+  const toast = useToast();
   const { act, connection } = useRelay();
   const [text, setText] = useState('');
-  const [steer, setSteer] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ ok: boolean; text: string; retry?: boolean } | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [modes, setModes] = useState(false);
   // With the keyboard up, the home-indicator inset is under the keyboard: drop it.
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
   // Reused when retrying the same text, so the Mac never sends it twice.
   const clientMsgId = useRef(newClientMsgId());
 
-  const canSteer = session.source === 'orca' && session.status === 'running';
+  const running = session.status === 'running';
+  const canSteer = session.source === 'orca' && running;
   // Orca: a soft stop (an urgent message). Antigravity: the same cancel as the app's stop button.
-  const canStop = session.status === 'running' && (session.source === 'orca' || session.source === 'antigravity');
+  const canStop = running && (session.source === 'orca' || session.source === 'antigravity');
   const hardStop = session.source === 'antigravity';
-  const [stopping, setStopping] = useState(false);
+  const online = connection.status === 'online';
+  const trimmed = text.trim();
+  const agent = session.source === 'antigravity' ? 'Antigravity' : session.agent === 'claude' ? 'Claude' : session.agent;
 
   const stop = () => {
     const run = async () => {
+      haptic.select();
       setStopping(true);
       const result = await act({ type: 'stop_session', sessionId: session.id });
       setStopping(false);
-      setNotice(
-        result.ok
-          ? { ok: true, text: hardStop ? tr('composer.stopped') : tr('composer.stopRequested') }
-          : { ok: false, text: result.error ?? tr('composer.stopFailed') },
-      );
+      if (result.ok) toast(hardStop ? tr('composer.stopped') : tr('composer.stopRequested'));
+      else {
+        haptic.error();
+        toast(result.error ?? tr('composer.stopFailed'), 'error');
+      }
     };
     if (Platform.OS === 'web') return void run();
-    const detail = hardStop ? tr('composer.stopHard') : tr('composer.stopSoft');
-    Alert.alert(tr('composer.stopTitle'), detail, [
+    Alert.alert(tr('composer.stopTitle'), hardStop ? tr('composer.stopHard') : tr('composer.stopSoft'), [
       { text: tr('common.cancel'), style: 'cancel' },
       { text: tr('composer.stop'), style: 'destructive', onPress: () => void run() },
     ]);
   };
-  const online = connection.status === 'online';
-  const trimmed = text.trim();
 
-  const send = async () => {
+  const send = async (steer: boolean) => {
     if (!trimmed || busy) return;
+    haptic.select();
     setBusy(true);
-    setNotice(null);
+    setFailure(null);
     const result = await act({
       type: 'send_message',
       sessionId: session.id,
@@ -60,102 +71,97 @@ export function Composer({ session, bottomInset }: { session: Session; bottomIns
       clientMsgId: clientMsgId.current,
     });
     setBusy(false);
-    if (Platform.OS !== 'web') {
-      void Haptics.notificationAsync(result.ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error);
-    }
     if (result.ok) {
       setText('');
-      setSteer(false);
       clientMsgId.current = newClientMsgId();
-      setNotice({
-        ok: true,
-        text:
-          result.detail === 'system'
-            ? tr('composer.sentSystem')
-            : canSteer && steer
-              ? tr('composer.steered')
-              : session.status === 'running'
-                ? tr('composer.queued')
-                : tr('composer.sent'),
-      });
+      if (result.detail === 'system') toast(tr('composer.sentSystem'));
+      else if (canSteer && steer) toast(tr('composer.steered'));
+      else if (running) toast(tr('composer.queued'));
     } else {
-      setNotice({ ok: false, text: result.error ?? tr('composer.sendFailed'), retry: true });
+      haptic.error();
+      setFailure(result.error ?? tr('composer.sendFailed'));
     }
   };
 
+  const showStop = canStop && !trimmed;
+  const disabled = showStop ? stopping : !trimmed || busy || !online;
   return (
-    <View style={[styles.wrap, { borderColor: t.line, backgroundColor: t.card, paddingBottom: 8 + (keyboardVisible ? 0 : bottomInset) }]}>
-      {notice ? (
-        <Text style={[styles.notice, { color: notice.ok ? t.ok : t.bad }]} numberOfLines={3}>
-          {notice.text}
+    <View style={[styles.wrap, { paddingBottom: space.sm + (keyboardVisible ? 0 : bottomInset), backgroundColor: t.bg }]}>
+      {failure ? (
+        <Text style={[type.small, styles.failure, { color: t.bad }]} accessibilityRole="alert" numberOfLines={3}>
+          {failure} · <Text style={{ fontWeight: '600' }} onPress={() => void send(false)}>{tr('common.retry')}</Text>
         </Text>
+      ) : running && trimmed ? (
+        <Text style={[type.meta, styles.hint, { color: t.muted }]}>{canSteer ? tr('composer.queueHint') : tr('composer.queueHintPlain')}</Text>
       ) : null}
-      {canStop ? (
-        <View style={styles.modes}>
-          <Pressable
-            onPress={stop}
-            disabled={stopping}
-            accessibilityRole="button"
-            style={[styles.mode, { borderColor: t.bad, opacity: stopping ? 0.5 : 1 }]}
-          >
-            <Text style={{ fontSize: 12, color: t.bad, fontWeight: '600' }}>{stopping ? tr('composer.stopping') : tr('composer.stopButton')}</Text>
-          </Pressable>
-          {(canSteer
-            ? [
-                { key: false, label: tr('composer.queue') },
-                { key: true, label: tr('composer.steer') },
-              ]
-            : []
-          ).map((m) => (
-            <Pressable
-              key={String(m.key)}
-              onPress={() => setSteer(m.key)}
-              accessibilityRole="button"
-              accessibilityState={{ selected: steer === m.key }}
-              style={[styles.mode, { backgroundColor: steer === m.key ? t.accentSoft : 'transparent', borderColor: steer === m.key ? t.accent : t.line }]}
-            >
-              <Text style={{ fontSize: 12, color: steer === m.key ? t.accent : t.muted }}>{m.label}</Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-      <View style={styles.row}>
+      <View style={[styles.box, { backgroundColor: t.composer, borderColor: t.composerBorder }]}>
         <TextInput
           value={text}
           onChangeText={(value) => {
             setText(value);
-            if (notice?.ok) setNotice(null);
             // Edited text is a new message, not a retry.
-            if (notice && !notice.ok) clientMsgId.current = newClientMsgId();
+            if (failure) {
+              setFailure(null);
+              clientMsgId.current = newClientMsgId();
+            }
           }}
-          placeholder={online ? tr('composer.placeholder', { agent: session.source === 'orca' ? 'Claude' : 'Antigravity' }) : tr('composer.offline')}
+          placeholder={online ? tr('composer.placeholder', { agent }) : tr('composer.offline')}
           placeholderTextColor={t.faint}
           multiline
           maxLength={MAX_MESSAGE_CHARS}
-          style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.bg }]}
+          style={[styles.input, { color: t.text }]}
           accessibilityLabel={tr('composer.input')}
         />
         <Pressable
-          onPress={() => void send()}
-          disabled={!trimmed || busy || !online}
-          style={[styles.send, { backgroundColor: t.accent, opacity: !trimmed || busy || !online ? 0.4 : 1 }]}
+          onPress={() => (showStop ? stop() : void send(false))}
+          onLongPress={() => {
+            if (!canSteer || !trimmed) return;
+            haptic.press();
+            setModes(true);
+          }}
+          disabled={disabled}
+          hitSlop={4}
+          style={[styles.button, { backgroundColor: showStop ? t.raised : t.primary, opacity: disabled ? 0.35 : 1 }]}
           accessibilityRole="button"
-          accessibilityLabel={notice?.retry ? tr('composer.retrySend') : tr('composer.send')}
+          accessibilityLabel={showStop ? tr('composer.stop') : tr('composer.send')}
+          accessibilityHint={canSteer && trimmed ? tr('composer.holdToSteer') : undefined}
         >
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.sendText}>{notice?.retry ? tr('common.retry') : tr('composer.send')}</Text>}
+          {busy || stopping ? (
+            <ActivityIndicator size="small" color={showStop ? t.text : t.onPrimary} />
+          ) : showStop ? (
+            <Square size={13} color={t.text} fill={t.text} />
+          ) : (
+            <ArrowUp size={19} color={t.onPrimary} strokeWidth={2.4} />
+          )}
         </Pressable>
       </View>
+      <ActionSheet
+        visible={modes}
+        onClose={() => setModes(false)}
+        actions={[
+          { icon: ListEnd, title: tr('composer.queue'), description: tr('composer.queueDescription'), onPress: () => void send(false) },
+          { icon: CornerDownRight, title: tr('composer.steer'), description: tr('composer.steerDescription'), onPress: () => void send(true) },
+        ]}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  wrap: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 12, paddingTop: 8, gap: 6 },
-  notice: { fontSize: 12, lineHeight: 17 },
-  modes: { flexDirection: 'row', gap: 6 },
-  mode: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
-  row: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  input: { flex: 1, minHeight: 40, maxHeight: 140, borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 10, fontSize: 15 },
-  send: { height: 40, minWidth: 60, borderRadius: 12, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
-  sendText: { color: '#fff', fontSize: 15, fontWeight: '700' },
+  wrap: { paddingHorizontal: space.md, paddingTop: space.xs },
+  hint: { paddingHorizontal: space.sm, paddingBottom: space.xs },
+  failure: { paddingHorizontal: space.sm, paddingBottom: space.xs },
+  box: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    borderWidth: 1,
+    borderRadius: radius.floating,
+    paddingLeft: space.lg,
+    paddingRight: 5,
+    paddingVertical: 5,
+    gap: space.sm,
+    borderCurve: 'continuous',
+  },
+  input: { flex: 1, fontSize: 16, lineHeight: 22, minHeight: 38, maxHeight: 158, paddingTop: Platform.OS === 'ios' ? 9 : 7, paddingBottom: Platform.OS === 'ios' ? 9 : 7 },
+  button: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
 });

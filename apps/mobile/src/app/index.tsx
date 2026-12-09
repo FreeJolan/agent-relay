@@ -1,18 +1,19 @@
-import type { SessionSource } from '@agent-relay/protocol';
-import { Link, Redirect, Stack } from 'expo-router';
+import type { Session, SessionSource } from '@agent-relay/protocol';
+import { Redirect, router } from 'expo-router';
+import { Inbox, Search, Settings, SquarePen, WifiOff, X } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { MacProblems } from '../components/MacProblems';
 import { SessionRow } from '../components/SessionRow';
 import { UpdateBanner } from '../components/UpdateSection';
+import { IconButton, NavBar, SectionHeader, StateView } from '../components/ui';
 import { useT } from '../i18n';
 import { useNow, useRelay, useSessions } from '../relay/RelayProvider';
 import { nextOrder, toSections } from '../session-order';
-import { useTheme } from '../theme';
+import { radius, space, type, useTheme } from '../theme';
 
 type Filter = 'all' | SessionSource;
-const FILTERS: Filter[] = ['all', 'orca', 'antigravity', 'codex'];
 const SOURCE_NAME: Record<SessionSource, string> = { orca: 'Orca', antigravity: 'Antigravity', codex: 'Codex' };
 
 export default function SessionsScreen() {
@@ -24,6 +25,7 @@ export default function SessionsScreen() {
   const [filter, setFilter] = useState<Filter>('all');
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   // Ranks come from the full list, so filtering or searching never reshuffles the rows. They are
   // derived from the previous ranks whenever the list changes (state, not a ref, so render stays pure).
   const [order, setOrder] = useState(() => nextOrder(null, sessions));
@@ -34,6 +36,8 @@ export default function SessionsScreen() {
     ranks = updated.ranks;
   }
 
+  // Filters only for the agent hosts that have sessions.
+  const sources = useMemo(() => (['orca', 'antigravity', 'codex'] as const).filter((s) => sessions.some((x) => x.source === s)), [sessions]);
   const sections = useMemo(() => {
     const q = search.trim().toLowerCase();
     const bySource = filter === 'all' ? sessions : sessions.filter((s) => s.source === filter);
@@ -51,94 +55,121 @@ export default function SessionsScreen() {
   };
 
   const hasSnapshot = store.rev >= 0;
+  const title = store.machine?.machineName ?? machine.machineName;
+  const searching = search.trim().length > 0;
 
   return (
-    <>
-      <Stack.Screen
-        options={{
-          title: store.machine?.machineName ?? machine.machineName,
-          headerRight: () => (
-            <View style={{ flexDirection: 'row', gap: 18 }}>
-              <Link href="/new" asChild>
-                <Pressable accessibilityRole="button" accessibilityLabel={tr('nav.newTask')} hitSlop={12}>
-                  <Text style={{ color: t.accent, fontSize: 16, fontWeight: '600' }}>{tr('sessions.new')}</Text>
-                </Pressable>
-              </Link>
-              <Link href="/settings" asChild>
-                <Pressable accessibilityRole="button" accessibilityLabel={tr('nav.settings')} hitSlop={12}>
-                  <Text style={{ color: t.accent, fontSize: 16 }}>{tr('nav.settings')}</Text>
-                </Pressable>
-              </Link>
-            </View>
-          ),
-        }}
+    <View style={{ flex: 1, backgroundColor: t.grouped }}>
+      <NavBar
+        title={scrolled ? title : undefined}
+        background={t.grouped}
+        border={scrolled}
+        left={null}
+        right={[
+          <IconButton key="new" icon={SquarePen} label={tr('nav.newTask')} onPress={() => router.push('/new')} />,
+          <IconButton key="settings" icon={Settings} label={tr('nav.settings')} onPress={() => router.push('/settings')} />,
+        ]}
       />
       <SectionList
         sections={sections}
         keyExtractor={(s) => s.id}
-        renderItem={({ item }) => <SessionRow session={item} now={now} />}
-        renderSectionHeader={({ section }) => (
-          <Text style={[styles.section, { color: t.muted }]}>
-            {section.title} · {section.data.length}
-          </Text>
+        renderItem={({ item, index, section }) => (
+          <View
+            style={[
+              styles.cell,
+              { backgroundColor: t.card },
+              index === 0 && styles.first,
+              index === section.data.length - 1 && styles.last,
+            ]}
+          >
+            {index > 0 ? <View style={[styles.separator, { backgroundColor: t.line }]} /> : null}
+            <SessionRow session={item as Session} now={now} />
+          </View>
         )}
+        renderSectionHeader={({ section }) => <SectionHeader title={section.title} count={section.data.length} />}
         stickySectionHeadersEnabled={false}
-        contentInsetAdjustmentBehavior="automatic"
-        contentContainerStyle={{ paddingBottom: 32 }}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        onScroll={(e) => setScrolled(e.nativeEvent.contentOffset.y > 44)}
+        scrollEventThrottle={64}
+        contentContainerStyle={{ paddingBottom: space.xxl }}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.muted} />}
         ListHeaderComponent={
           <View style={styles.header}>
-            <ConnectionBanner />
+            <View style={{ gap: space.xs }}>
+              <Text style={[type.pageTitle, { color: t.text }]} numberOfLines={1} accessibilityRole="header">
+                {title}
+              </Text>
+              <ConnectionBanner />
+            </View>
             <MacProblems />
             <UpdateBanner />
-            <TextInput
-              value={search}
-              onChangeText={setSearch}
-              placeholder={tr('sessions.search')}
-              placeholderTextColor={t.faint}
-              clearButtonMode="while-editing"
-              autoCapitalize="none"
-              style={[styles.search, { color: t.text, backgroundColor: t.card, borderColor: t.line }]}
-            />
-            <View style={styles.filters}>
-              {FILTERS.map((key) => {
-                const active = key === filter;
-                return (
-                  <Pressable
-                    key={key}
-                    onPress={() => setFilter(key)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    style={[styles.chip, { backgroundColor: active ? t.accent : t.card, borderColor: active ? t.accent : t.line }]}
-                  >
-                    <Text style={{ color: active ? '#fff' : t.text, fontSize: 13 }}>{key === 'all' ? tr('sessions.filter.all') : SOURCE_NAME[key]}</Text>
-                  </Pressable>
-                );
-              })}
+            <View style={[styles.search, { backgroundColor: t.card }]}>
+              <Search size={16} color={t.muted} />
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder={tr('sessions.search')}
+                placeholderTextColor={t.faint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                style={[styles.searchInput, { color: t.text }]}
+              />
+              {searching ? (
+                <Pressable onPress={() => setSearch('')} hitSlop={10} accessibilityRole="button" accessibilityLabel={tr('common.clear')}>
+                  <X size={16} color={t.muted} />
+                </Pressable>
+              ) : null}
             </View>
+            {sources.length > 1 ? (
+              <View style={styles.filters}>
+                {(['all', ...sources] as Filter[]).map((key) => {
+                  const active = key === filter;
+                  return (
+                    <Pressable
+                      key={key}
+                      onPress={() => setFilter(key)}
+                      accessibilityRole="tab"
+                      accessibilityState={{ selected: active }}
+                      style={[styles.chip, { backgroundColor: active ? t.primary : t.card }]}
+                    >
+                      <Text style={[type.small, { color: active ? t.onPrimary : t.secondary, fontWeight: active ? '600' : '400' }]}>
+                        {key === 'all' ? tr('sessions.filter.all') : SOURCE_NAME[key]}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         }
         ListEmptyComponent={
-          <View style={styles.empty}>
-            {hasSnapshot ? (
-              <Text style={{ color: t.muted }}>{search.trim() ? tr('sessions.noMatches') : tr('sessions.empty')}</Text>
-            ) : connection.status === 'online' || connection.status === 'connecting' ? (
-              <ActivityIndicator />
-            ) : (
-              <Text style={{ color: t.muted, textAlign: 'center' }}>{tr('sessions.offline')}</Text>
-            )}
-          </View>
+          hasSnapshot ? (
+            <StateView
+              icon={searching ? Search : Inbox}
+              title={searching ? tr('sessions.noMatches') : tr('sessions.empty')}
+              body={searching ? undefined : tr('sessions.emptyBody')}
+            />
+          ) : connection.status === 'online' || connection.status === 'connecting' ? (
+            <StateView loading />
+          ) : (
+            <StateView icon={WifiOff} title={tr('sessions.offlineTitle')} body={tr('sessions.offline')} />
+          )
         }
       />
-    </>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  header: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 4, gap: 10 },
-  filters: { flexDirection: 'row', gap: 8 },
-  search: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, fontSize: 15 },
-  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, borderWidth: StyleSheet.hairlineWidth },
-  section: { fontSize: 13, fontWeight: '600', paddingHorizontal: 20, paddingTop: 14, paddingBottom: 6 },
-  empty: { alignItems: 'center', paddingTop: 60, paddingHorizontal: 32 },
+  header: { paddingHorizontal: space.lg, paddingTop: space.xs, paddingBottom: space.xs, gap: space.md },
+  search: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.control, paddingHorizontal: space.md, height: 40 },
+  searchInput: { flex: 1, fontSize: 16, paddingVertical: 0 },
+  filters: { flexDirection: 'row', gap: space.sm, flexWrap: 'wrap' },
+  chip: { paddingHorizontal: 14, paddingVertical: 7, borderRadius: radius.pill },
+  cell: { marginHorizontal: space.lg, overflow: 'hidden' },
+  first: { borderTopLeftRadius: radius.card, borderTopRightRadius: radius.card },
+  last: { borderBottomLeftRadius: radius.card, borderBottomRightRadius: radius.card },
+  separator: { height: StyleSheet.hairlineWidth, marginLeft: 44 },
 });

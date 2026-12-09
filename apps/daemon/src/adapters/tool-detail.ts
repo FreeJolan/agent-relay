@@ -218,8 +218,9 @@ function todosWithActive(items: unknown): ToolDetail | undefined {
   const list = items.slice(0, 50).flatMap((item) => {
     const record = (item ?? {}) as Record<string, unknown>;
     const status = todoStatus(record.status);
-    const text = (status === 'in_progress' ? str(record.activeForm) : undefined) ?? str(record.content) ?? str(record.activeForm);
-    return text ? [{ text: clip(text, 300)!, status }] : [];
+    const text = str(record.content) ?? str(record.activeForm);
+    const active = status === 'in_progress' ? str(record.activeForm) : undefined;
+    return text ? [{ text: clip(text, 300)!, status, ...(active && active !== text ? { active: clip(active, 300)! } : {}) }] : [];
   });
   return list.length ? { kind: 'todos', items: list } : undefined;
 }

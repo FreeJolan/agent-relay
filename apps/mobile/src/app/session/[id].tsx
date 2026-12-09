@@ -1,28 +1,37 @@
-import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import * as Clipboard from 'expo-clipboard';
+import { ArrowDown, Copy, Ellipsis, Files, GitCompareArrows, RefreshCw } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { KeyboardAvoidingView, KeyboardController } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { artifactRelativePath } from '../../artifact-path';
 import { Composer } from '../../components/Composer';
-import { MarkdownLinkContext } from '../../components/Markdown';
-import { HistoryRow, toItems, type HistoryItem } from '../../components/HistoryItems';
+import { MarkdownLinkContext, MarkdownSessionContext } from '../../components/Markdown';
 import { PendingCard } from '../../components/PendingCard';
-import { StatusPill } from '../../components/SessionRow';
-import { agentLabel, relativeTime } from '../../format';
+import { ActionSheet } from '../../components/Sheet';
+import { StatusDot } from '../../components/SessionRow';
+import { useToast } from '../../components/Toast';
+import { previousTodoLists, TranscriptContext, TranscriptRow, type TranscriptInfo } from '../../components/Transcript';
+import { IconButton, NavBar, StateView } from '../../components/ui';
+import { agentName, statusLabel } from '../../format';
 import { useT } from '../../i18n';
-import { useHistory, useNow, useRelay, useSession } from '../../relay/RelayProvider';
-import { useTheme } from '../../theme';
+import { useHistory, useRelay, useSession } from '../../relay/RelayProvider';
+import { radius, space, type, useTheme } from '../../theme';
+import { buildRows, keyEvents, type Row } from '../../transcript';
 
 export default function SessionScreen() {
   const t = useTheme();
   const tr = useT();
+  const toast = useToast();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { watch, connection, loadOlder } = useRelay();
+  const { watch, connection, loadOlder, readSession } = useRelay();
   const session = useSession(id);
   const history = useHistory(id);
-  const now = useNow(15_000);
-  const listRef = useRef<FlatList<HistoryItem>>(null);
+  const insets = useSafeAreaInsets();
+  const listRef = useRef<FlatList<Row>>(null);
+  const [menu, setMenu] = useState(false);
+
   // Antigravity replies link the documents they wrote by absolute path; open those that are this
   // conversation's artifacts.
   const openLink = useCallback(
@@ -34,9 +43,6 @@ export default function SessionScreen() {
     },
     [id],
   );
-  const insets = useSafeAreaInsets();
-  // Native stack header: status bar + navigation bar (44 pt iOS, 56 dp Android).
-  const headerHeight = insets.top + (Platform.OS === 'ios' ? 44 : 56);
 
   // Ask the Mac to push this session's history while the screen is focused.
   useFocusEffect(
@@ -53,7 +59,6 @@ export default function SessionScreen() {
   }, [pendingId]);
 
   // Older pages: requested when the list is scrolled to the top (the end of an inverted list).
-  // A request is pending until the page it was made from changes (an older page arrived).
   const page = `${history?.events[0]?.seq ?? ''}:${history?.hasMore ?? ''}`;
   const [requestedFrom, setRequestedFrom] = useState<string | null>(null);
   const loadingOlder = requestedFrom === page;
@@ -62,23 +67,48 @@ export default function SessionScreen() {
     if (loadOlder(id)) setRequestedFrom(page);
   }, [history?.hasMore, id, loadOlder, loadingOlder, page]);
 
-  // Newest at the bottom; an inverted list keeps the view pinned there as items arrive.
-  const allItems = useMemo(() => toItems(history?.events ?? [], tr).reverse(), [history, tr]);
-  // While you read older messages of a running session, newer ones are held back: inserting them at
+  // Turns the user opened.
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTurn = useCallback((turn: string) => {
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(turn)) next.delete(turn);
+      else next.add(turn);
+      return next;
+    });
+  }, []);
+
+  // The last turn is in progress while the agent works or waits for an answer from you.
+  const live =
+    session?.status === 'running'
+      ? 'running'
+      : session && (session.pending || session.status === 'waiting_answer' || session.status === 'needs_approval' || session.status === 'waiting_desktop')
+        ? 'waiting'
+        : false;
+  const events = history?.events;
+  const info: TranscriptInfo = useMemo(
+    () => ({ sessionId: id, agent: session ? agentName(session) : '', previousTodos: previousTodoLists(keyEvents(events ?? [])) }),
+    [id, session, events],
+  );
+  // Newest at the bottom; an inverted list keeps the view pinned there as rows arrive.
+  const allRows = useMemo(() => buildRows(events ?? [], live, open).reverse(), [events, live, open]);
+
+  // While you read older messages of a running session, newer rows are held back: inserting them at
   // the bottom would push what you are reading up the screen. They show up once you are back at the
-  // bottom, or when you tap the "new messages" button. (maintainVisibleContentPosition would do
-  // this natively, but on Android it made the oldest end of an inverted list unreachable.)
+  // bottom, or when you tap the arrow. (maintainVisibleContentPosition would do this natively, but on
+  // Android it made the oldest end of an inverted list unreachable.)
   const [frozenKey, setFrozenKey] = useState<string | null>(null);
-  const frozenAt = frozenKey ? allItems.findIndex((item) => item.key === frozenKey) : -1;
-  const items = frozenAt > 0 ? allItems.slice(frozenAt) : allItems;
+  const [away, setAway] = useState(false);
+  const frozenAt = frozenKey ? allRows.findIndex((row) => row.key === frozenKey) : -1;
+  const rows = frozenAt > 0 ? allRows.slice(frozenAt) : allRows;
   const newCount = frozenAt > 0 ? frozenAt : 0;
-  // Read by onScroll: the row that becomes the freeze point. Kept after each render.
   const newestKey = useRef<string | undefined>(undefined);
   useEffect(() => {
-    newestKey.current = items[0]?.key;
+    newestKey.current = rows[0]?.key;
   });
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const y = e.nativeEvent.contentOffset.y; // 0 = the newest message (inverted list)
+    const y = e.nativeEvent.contentOffset.y; // 0 = the newest row (inverted list)
+    setAway(y > 240);
     if (y > 240) setFrozenKey((key) => key ?? newestKey.current ?? null);
     else if (y < 40) setFrozenKey(null);
   }, []);
@@ -87,123 +117,161 @@ export default function SessionScreen() {
     listRef.current?.scrollToOffset({ offset: 0, animated: true });
   }, []);
 
+  const subtitle = session ? (
+    <View style={styles.subtitle}>
+      <StatusDot session={session} />
+      <Text style={[type.navSubtitle, { color: t.muted, flexShrink: 1 }]} numberOfLines={1}>
+        {[agentName(session), session.project, statusLabel(session.status, tr)].filter(Boolean).join(' · ')}
+      </Text>
+    </View>
+  ) : undefined;
+
+  const changesLabel = session?.source === 'antigravity' ? tr('changes.artifacts') : tr('changes.title');
+
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1 }}
-      behavior="padding"
-      keyboardVerticalOffset={headerHeight}
-    >
-      <Stack.Screen
-        options={{
-          title: session?.title ?? tr('session.title'),
-          headerRight: () =>
-            session && !session.noHistory ? (
-              <Pressable
-                hitSlop={12}
-                accessibilityRole="button"
-                onPress={() => router.push({ pathname: '/changes/[id]', params: { id } })}
-              >
-                <Text style={{ color: t.accent, fontSize: 16 }}>{session.source === 'antigravity' ? tr('changes.artifacts') : tr('changes.title')}</Text>
-              </Pressable>
-            ) : null,
-        }}
-      />
-      {session ? (
-        <View style={[styles.meta, { borderColor: t.line }]}>
-          <Text style={[styles.metaText, { color: t.muted }]} numberOfLines={1}>
-            {agentLabel(session, tr)}
-            {session.project ? ` · ${session.project}` : ''} · {relativeTime(session.lastActivityAt, tr, now)}
-          </Text>
-          <StatusPill session={session} />
-        </View>
-      ) : null}
-      {session?.noHistory ? (
-        <Text style={[styles.center, { color: t.muted }]}>{tr('session.noHistory')}</Text>
-      ) : !history ? (
-        <View style={styles.centerBox}>
-          {connection.status === 'online' ? <ActivityIndicator /> : <Text style={{ color: t.muted }}>{tr('session.waitingMac')}</Text>}
-        </View>
-      ) : (
-        <View style={{ flex: 1 }}>
-          <MarkdownLinkContext.Provider value={openLink}>
-            <FlatList
-              ref={listRef}
-              inverted
-              data={items}
-              keyExtractor={(item) => item.key}
-              renderItem={({ item }) => <HistoryRow item={item} />}
-              onScroll={onScroll}
-              scrollEventThrottle={100}
-              contentContainerStyle={{ paddingVertical: 12 }}
-              onEndReached={onEndReached}
-              onEndReachedThreshold={0.4}
-              ListFooterComponent={
-                history.hasMore ? (
-                  <View style={styles.older}>
-                    {loadingOlder ? (
-                      <ActivityIndicator />
-                    ) : (
-                      <Text style={[styles.hint, { color: t.accent }]} onPress={onEndReached}>
-                        {tr('session.loadOlder')}
-                      </Text>
-                    )}
-                  </View>
-                ) : (
-                  <Text style={[styles.hint, { color: t.faint }]}>
-                    {history.stable ? tr('session.start') : tr('session.showingRecent', { count: history.events.length })}
-                  </Text>
-                )
-              }
+    <View style={{ flex: 1, backgroundColor: t.bg }}>
+      <NavBar
+        title={session?.title ?? tr('session.title')}
+        subtitle={subtitle}
+        border
+        onTitlePress={() => setMenu(true)}
+        right={[
+          session && !session.noHistory ? (
+            <IconButton
+              key="changes"
+              icon={session.source === 'antigravity' ? Files : GitCompareArrows}
+              label={changesLabel}
+              onPress={() => router.push({ pathname: '/changes/[id]', params: { id } })}
             />
-          </MarkdownLinkContext.Provider>
-          {newCount > 0 ? (
-            <Pressable onPress={jumpToNewest} accessibilityRole="button" style={[styles.newPill, { backgroundColor: t.accent }]}>
-              <Text style={styles.newText}>{tr('session.newMessages', { count: newCount })}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      )}
-      {session?.pending ? <PendingCard key={session.pending.id} session={session} pending={session.pending} /> : null}
-      {session && !session.pending && session.status === 'waiting_answer' ? (
-        <Text style={[styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>
-          {tr('session.desktopOnly')}
-        </Text>
-      ) : null}
-      {session?.canSend ? (
-        <Composer session={session} bottomInset={insets.bottom} />
-      ) : (
-        <View style={[styles.composer, { borderColor: t.line, backgroundColor: t.card, paddingBottom: 10 + insets.bottom }]}>
-          <Text style={{ color: t.faint, fontSize: 13 }}>
-            {!session
-              ? tr('session.notListed')
-              : session.source === 'codex'
-                ? tr('session.readOnly.codex')
-                : session.surface === 'terminal'
-                  ? tr('session.readOnly.terminal')
-                  : tr('session.readOnly.other')}
-          </Text>
-        </View>
-      )}
-    </KeyboardAvoidingView>
+          ) : null,
+          <IconButton key="more" icon={Ellipsis} label={tr('common.more')} onPress={() => setMenu(true)} />,
+        ]}
+      />
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <TranscriptContext.Provider value={info}>
+          <MarkdownSessionContext.Provider value={id}>
+            <MarkdownLinkContext.Provider value={openLink}>
+              {session?.noHistory ? (
+                <StateView body={tr('session.noHistory')} />
+              ) : !history ? (
+                <StateView loading={connection.status === 'online'} body={connection.status === 'online' ? undefined : tr('session.waitingMac')} />
+              ) : (
+                <View style={{ flex: 1 }}>
+                  <FlatList
+                    ref={listRef}
+                    inverted
+                    data={rows}
+                    keyExtractor={(row) => row.key}
+                    renderItem={({ item }) => <TranscriptRow row={item} onToggleTurn={toggleTurn} />}
+                    onScroll={onScroll}
+                    scrollEventThrottle={100}
+                    keyboardShouldPersistTaps="handled"
+                    keyboardDismissMode="interactive"
+                    contentContainerStyle={{ paddingTop: space.md, paddingBottom: space.sm }}
+                    onEndReached={onEndReached}
+                    onEndReachedThreshold={0.4}
+                    ListEmptyComponent={<StateView body={tr('session.empty')} />}
+                    ListFooterComponent={
+                      history.hasMore ? (
+                        <View style={styles.older}>
+                          {loadingOlder ? (
+                            <ActivityIndicator />
+                          ) : (
+                            <Text style={[type.small, { color: t.accent }]} onPress={onEndReached}>
+                              {tr('session.loadOlder')}
+                            </Text>
+                          )}
+                        </View>
+                      ) : (
+                        <Text style={[type.meta, styles.older, { color: t.faint }]}>
+                          {history.stable ? tr('session.start') : tr('session.showingRecent', { count: history.events.length })}
+                        </Text>
+                      )
+                    }
+                  />
+                  {away || newCount > 0 ? (
+                    <Pressable
+                      onPress={jumpToNewest}
+                      accessibilityRole="button"
+                      accessibilityLabel={tr('session.jumpToLatest')}
+                      style={[styles.jump, { backgroundColor: t.card, borderColor: t.line }]}
+                    >
+                      <ArrowDown size={18} color={t.text} />
+                      {newCount > 0 ? (
+                        <View style={[styles.jumpBadge, { backgroundColor: t.accent }]}>
+                          <Text style={[type.badge, { color: '#fff' }]}>{newCount > 99 ? '99+' : newCount}</Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  ) : null}
+                </View>
+              )}
+            </MarkdownLinkContext.Provider>
+          </MarkdownSessionContext.Provider>
+        </TranscriptContext.Provider>
+        {session?.pending ? <PendingCard key={session.pending.id} session={session} pending={session.pending} /> : null}
+        {session && !session.pending && session.status === 'waiting_answer' ? (
+          <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.desktopOnly')}</Text>
+        ) : null}
+        {session?.canSend ? (
+          <Composer session={session} bottomInset={insets.bottom} />
+        ) : (
+          <View style={[styles.readOnly, { borderColor: t.line, paddingBottom: space.md + insets.bottom }]}>
+            <Text style={[type.small, { color: t.muted, textAlign: 'center' }]}>
+              {!session
+                ? tr('session.notListed')
+                : session.source === 'codex'
+                  ? tr('session.readOnly.codex')
+                  : session.surface === 'terminal'
+                    ? tr('session.readOnly.terminal')
+                    : tr('session.readOnly.other')}
+            </Text>
+          </View>
+        )}
+      </KeyboardAvoidingView>
+      <ActionSheet
+        visible={menu}
+        onClose={() => setMenu(false)}
+        title={session?.title}
+        actions={[
+          ...(session && !session.noHistory
+            ? [{ icon: session.source === 'antigravity' ? Files : GitCompareArrows, title: changesLabel, onPress: () => router.push({ pathname: '/changes/[id]', params: { id } }) }]
+            : []),
+          { icon: RefreshCw, title: tr('session.refresh'), onPress: () => void readSession(id) },
+          {
+            icon: Copy,
+            title: tr('session.copyTitle'),
+            onPress: async () => {
+              await Clipboard.setStringAsync(session?.title ?? '');
+              toast(tr('chat.copied'));
+            },
+          },
+        ]}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  newPill: { position: 'absolute', bottom: 12, alignSelf: 'center', paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, elevation: 3 },
-  newText: { color: '#fff', fontSize: 13, fontWeight: '600' },
-  meta: {
-    flexDirection: 'row',
+  subtitle: { flexDirection: 'row', alignItems: 'center', gap: 6, maxWidth: '100%' },
+  older: { alignItems: 'center', paddingVertical: space.lg, textAlign: 'center' },
+  jump: {
+    position: 'absolute',
+    right: space.md,
+    bottom: space.md,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: StyleSheet.hairlineWidth,
     alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   },
-  metaText: { flex: 1, fontSize: 12 },
-  center: { textAlign: 'center', marginTop: 60, paddingHorizontal: 32 },
-  centerBox: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  hint: { textAlign: 'center', fontSize: 12, paddingVertical: 12 },
-  older: { alignItems: 'center', paddingVertical: 12 },
-  composer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 16, paddingTop: 10 },
-  desktopOnly: { marginHorizontal: 12, marginBottom: 8, borderRadius: 10, padding: 10, fontSize: 13, lineHeight: 19, overflow: 'hidden' },
+  jumpBadge: { position: 'absolute', top: -6, right: -6, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, alignItems: 'center', justifyContent: 'center' },
+  desktopOnly: { marginHorizontal: space.md, marginBottom: space.sm, borderRadius: radius.control, padding: space.md, overflow: 'hidden' },
+  readOnly: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: space.lg, paddingTop: space.md },
 });

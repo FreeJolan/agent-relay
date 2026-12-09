@@ -8,6 +8,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useT, type T } from '../i18n';
 import { useRelay } from '../relay/RelayProvider';
+import { Camera, ClipboardPaste } from 'lucide-react-native';
+import { NavBar } from '../components/ui';
 import { useTheme } from '../theme';
 
 /** Why pairing failed, in the user's language (the Mac's own text is already in it). */
@@ -89,89 +91,93 @@ export default function PairScreen() {
   const canScan = Platform.OS !== 'web' && permission?.granted;
 
   return (
-    <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-      {unpairedNotice ? (
-        <Text style={[styles.error, { color: t.warn, backgroundColor: t.warnSoft }]}>{unpairedNotice}</Text>
-      ) : null}
-      <Text style={[styles.lead, { color: t.text }]}>{tr('pair.lead')}</Text>
-      <View style={[styles.cmd, { backgroundColor: t.code }]}>
-        <Text selectable style={[styles.cmdText, { color: t.text }]}>
-          npm run agent-relay -- pair
-        </Text>
-      </View>
-      <Text style={[styles.note, { color: t.muted }]}>{tr('pair.scanNote')}</Text>
-      {machine ? (
-        <Text style={[styles.note, { color: t.warn }]}>{tr('pair.replaceWarning', { name: machine.machineName })}</Text>
-      ) : null}
-
-      {Platform.OS !== 'web' ? (
-        <View style={[styles.cameraBox, { borderColor: t.line, backgroundColor: t.card }]}>
-          {busy ? null : canScan ? (
-            <CameraView
-              style={StyleSheet.absoluteFill}
-              facing="back"
-              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-              onBarcodeScanned={busy ? undefined : (result) => void submit(result.data)}
-            />
-          ) : (
-            <Pressable onPress={requestPermission} style={styles.cameraPrompt} accessibilityRole="button">
-              <Text style={{ color: t.accent, fontSize: 16 }}>
-                {permission?.canAskAgain === false ? tr('pair.cameraDenied') : tr('pair.openCamera')}
-              </Text>
-            </Pressable>
-          )}
-          {busy ? (
-            <View style={[StyleSheet.absoluteFill, styles.busy]}>
-              <ActivityIndicator color="#fff" />
-              <Text style={styles.busyText}>{tr('pair.pairing')}</Text>
-            </View>
-          ) : null}
+    <View style={{ flex: 1, backgroundColor: t.bg }}>
+      <NavBar title={tr('nav.pair')} modal={Platform.OS === 'ios'} left={router.canGoBack() ? undefined : null} />
+      <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+        {unpairedNotice ? (
+          <Text style={[styles.error, { color: t.warn, backgroundColor: t.warnSoft }]}>{unpairedNotice}</Text>
+        ) : null}
+        <Text style={[styles.lead, { color: t.text }]}>{tr('pair.lead')}</Text>
+        <View style={[styles.cmd, { backgroundColor: t.code }]}>
+          <Text selectable style={[styles.cmdText, { color: t.text }]}>
+            npm run agent-relay -- pair
+          </Text>
         </View>
-      ) : null}
+        <Text style={[styles.note, { color: t.muted }]}>{tr('pair.scanNote')}</Text>
+        {machine ? (
+          <Text style={[styles.note, { color: t.warn }]}>{tr('pair.replaceWarning', { name: machine.machineName })}</Text>
+        ) : null}
 
-      <Text style={[styles.or, { color: t.muted }]}>{tr('pair.or')}</Text>
-      <TextInput
-        value={code}
-        onChangeText={setCode}
-        placeholder="agentrelay://pair?d=…"
-        placeholderTextColor={t.faint}
-        autoCapitalize="none"
-        autoCorrect={false}
-        multiline
-        style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.card }]}
-      />
-      <View style={styles.buttons}>
-        <Pressable onPress={paste} style={[styles.button, { borderColor: t.line, backgroundColor: t.card }]} accessibilityRole="button">
-          <Text style={{ color: t.text }}>{tr('pair.paste')}</Text>
-        </Pressable>
-        <Pressable
-          onPress={() => void submit(code)}
-          disabled={busy || !code.trim()}
-          style={[styles.button, styles.primary, { backgroundColor: t.accent, opacity: busy || !code.trim() ? 0.5 : 1 }]}
-          accessibilityRole="button"
-        >
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={{ color: '#fff', fontWeight: '600' }}>{tr('pair.submit')}</Text>}
-        </Pressable>
-      </View>
-      {error ? <Text style={[styles.error, { color: t.bad, backgroundColor: t.badSoft }]}>{errorText(error, tr)}</Text> : null}
-    </ScrollView>
+        {Platform.OS !== 'web' ? (
+          <View style={[styles.cameraBox, { backgroundColor: t.raised }]}>
+            {busy ? null : canScan ? (
+              <CameraView
+                style={StyleSheet.absoluteFill}
+                facing="back"
+                barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+                onBarcodeScanned={busy ? undefined : (result) => void submit(result.data)}
+              />
+            ) : (
+              <Pressable onPress={requestPermission} style={styles.cameraPrompt} accessibilityRole="button">
+                <Camera size={28} color={t.muted} strokeWidth={1.75} />
+                <Text style={{ color: t.accent, fontSize: 16, fontWeight: '600' }}>
+                  {permission?.canAskAgain === false ? tr('pair.cameraDenied') : tr('pair.openCamera')}
+                </Text>
+              </Pressable>
+            )}
+            {busy ? (
+              <View style={[StyleSheet.absoluteFill, styles.busy]}>
+                <ActivityIndicator color="#fff" />
+                <Text style={styles.busyText}>{tr('pair.pairing')}</Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
+        <Text style={[styles.or, { color: t.muted }]}>{tr('pair.or')}</Text>
+        <TextInput
+          value={code}
+          onChangeText={setCode}
+          placeholder="agentrelay://pair?d=…"
+          placeholderTextColor={t.faint}
+          autoCapitalize="none"
+          autoCorrect={false}
+          multiline
+          style={[styles.input, { color: t.text, borderColor: t.line, backgroundColor: t.code }]}
+        />
+        <View style={styles.buttons}>
+          <Pressable onPress={paste} style={[styles.button, { backgroundColor: t.raised }]} accessibilityRole="button">
+            <ClipboardPaste size={16} color={t.text} />
+            <Text style={{ color: t.text, fontWeight: '600' }}>{tr('pair.paste')}</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void submit(code)}
+            disabled={busy || !code.trim()}
+            style={[styles.button, { backgroundColor: t.primary, opacity: busy || !code.trim() ? 0.4 : 1 }]}
+            accessibilityRole="button"
+          >
+            {busy ? <ActivityIndicator color={t.onPrimary} /> : <Text style={{ color: t.onPrimary, fontWeight: '600' }}>{tr('pair.submit')}</Text>}
+          </Pressable>
+        </View>
+        {error ? <Text style={[styles.error, { color: t.bad, backgroundColor: t.badSoft }]}>{errorText(error, tr)}</Text> : null}
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  page: { padding: 20, gap: 12 },
-  lead: { fontSize: 16, fontWeight: '600' },
-  cmd: { borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10 },
+  page: { padding: 20, gap: 12, paddingBottom: 40 },
+  lead: { fontSize: 17, fontWeight: '600' },
+  cmd: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
   cmdText: { fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }), fontSize: 15 },
   note: { fontSize: 13, lineHeight: 19 },
-  cameraBox: { height: 280, borderRadius: 16, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, marginTop: 4 },
-  cameraPrompt: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  cameraBox: { height: 300, borderRadius: 24, overflow: 'hidden', marginTop: 4, borderCurve: 'continuous' },
+  cameraPrompt: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   busy: { alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.55)', gap: 8 },
   busyText: { color: '#fff' },
   or: { fontSize: 13, marginTop: 8 },
-  input: { minHeight: 72, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, padding: 10, fontSize: 13 },
+  input: { minHeight: 72, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, fontSize: 13 },
   buttons: { flexDirection: 'row', gap: 10 },
-  button: { flex: 1, height: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
-  primary: { borderWidth: 0 },
-  error: { borderRadius: 8, padding: 10, fontSize: 14, overflow: 'hidden' },
+  button: { flex: 1, height: 46, borderRadius: 12, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 8 },
+  error: { borderRadius: 12, padding: 12, fontSize: 14, overflow: 'hidden' },
 });

@@ -28,7 +28,7 @@ type WithoutReqId<T> = T extends unknown ? Omit<T, 'reqId'> : never;
 type ActionRequest = WithoutReqId<
   Extract<PhoneRequest, { type: 'send_message' | 'answer' | 'decide' | 'create_session' | 'stop_session' }>
 >;
-type QueryRequest = WithoutReqId<Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' }>>;
+type QueryRequest = WithoutReqId<Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' | 'read_image' }>>;
 /** Replies that carry the request's reqId. */
 type Reply = Extract<MacMessage, { reqId?: string }>;
 
@@ -93,6 +93,7 @@ export function RelayProvider({ children }: { children: ReactNode }) {
       app: `agent-relay-${Platform.OS}`,
       version: APP_VERSION,
       locale: localeRef.current,
+      features: ['rich-history'],
       onStatus: (info) => {
         setConnection(info);
         if (info.status === 'not_paired') {
