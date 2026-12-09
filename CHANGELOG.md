@@ -2,6 +2,15 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.9.1 — 2026-12-10
+
+- **Messages show up the moment you send them**: the message box empties and your message is in the conversation at once, marked "Sending…", while the Mac delivers it. Once the agent has it, the turn shows as working right away; a message sent while the agent is busy says it is queued (or sent into the current turn).
+- **A failed send stays in the conversation** with the reason, and Retry, Edit or Delete. Retry now really sends again (before, it could repeat the first failure).
+- Marking a session read or unread, picking a model, effort or plan mode, renaming and stopping take effect on screen at once, and go back if the Mac refuses.
+- After you send or stop, the Mac checks the session again within a second instead of on its next round, so the status and the agent's first steps show up sooner.
+- Stopping a Claude chat whose turn had just ended no longer sends it a "stop now" message (which started a turn of its own).
+- A message to Antigravity while it is closed says so, instead of showing a long command line.
+
 ## 0.9.0 — 2026-12-09
 
 - **Read and unread**: sessions with something new show a blue dot and a bold title, and the "Unread" filter lists them. Claude chats in Orca share Orca's own unread state: reading a chat on the phone clears it on the desktop, and the other way round. For Antigravity and Codex the Mac keeps track. Long-press a session to mark it read or unread.

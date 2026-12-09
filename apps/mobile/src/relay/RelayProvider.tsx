@@ -4,6 +4,7 @@ import {
   SessionStore,
   type ConnectionInfo,
   type HistoryView,
+  type OutgoingMessage,
   type PairedMachine,
 } from '@agent-relay/client';
 import { describeHistory, type HealthReport, type MacMessage, type PhoneRequest, type Session, type SourceError } from '@agent-relay/protocol';
@@ -12,6 +13,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState, Platform } from 'react-native';
 import { useI18n, type T } from '../i18n';
 import { clearCached, readCached } from './history-cache';
+import { newClientMsgId } from './ids';
+import { Outbox, type Draft } from './outbox';
 import { clearMachine, loadMachine, saveMachine } from './storage';
 
 const APP_VERSION = Constants.expoConfig?.version ?? '0.0.0';
@@ -20,7 +23,7 @@ const ACTION_TIMEOUT_MS = 35_000;
 export interface ActionResult {
   ok: boolean;
   error?: string;
-  /** send_message: 'user' or 'system' delivery. stop_session: 'interrupted' when the turn was cut off. */
+  /** send_message: 'user' or 'system' delivery. stop_session: 'interrupted' when the turn was cut off, 'idle' when it had ended. */
   detail?: string;
 }
 
@@ -40,9 +43,9 @@ type QueryRequest = WithoutReqId<
 /** Replies that carry the request's reqId. */
 type Reply = Extract<MacMessage, { reqId?: string }>;
 
-export function newClientMsgId(): string {
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
+export { newClientMsgId };
+/** How often sent messages and local changes are checked for having lapsed. */
+const TICK_MS = 5_000;
 
 interface RelayContextValue {
   /** Storage has been read. */
@@ -65,6 +68,12 @@ interface RelayContextValue {
   act(request: ActionRequest, timeoutMs?: number): Promise<ActionResult>;
   /** list_targets / session_changes / read_change: resolves with the reply, or throws with a readable message. */
   query(request: QueryRequest): Promise<Reply>;
+  /** Shows a message in its conversation at once and sends it (see outbox.ts). */
+  sendMessage(draft: Draft): void;
+  retryMessage(id: string): void;
+  /** A failed message taken back to be changed (it leaves the conversation). */
+  takeBackMessage(id: string): Draft | undefined;
+  discardMessage(id: string): void;
 }
 
 const RelayContext = createContext<RelayContextValue | null>(null);
@@ -242,6 +251,26 @@ export function RelayProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  // Made on first use (it sends through `act`, which must not run while rendering).
+  const outboxRef = useRef<Outbox | null>(null);
+  const outbox = useCallback(() => (outboxRef.current ??= new Outbox(store, act)), [store, act]);
+  useEffect(() => {
+    store.setDeliveredListener((delivered) => outbox().delivered(delivered));
+    // Sent messages that never show up, and local changes the Mac never confirmed, lapse.
+    const timer = setInterval(() => {
+      if (store.hasLocalState) store.tick();
+      outboxRef.current?.prune();
+    }, TICK_MS);
+    return () => {
+      clearInterval(timer);
+      store.setDeliveredListener(undefined);
+    };
+  }, [outbox, store]);
+  const sendMessage = useCallback((draft: Draft) => void outbox().send(draft), [outbox]);
+  const retryMessage = useCallback((id: string) => outbox().retry(id), [outbox]);
+  const takeBackMessage = useCallback((id: string) => outbox().takeBack(id), [outbox]);
+  const discardMessage = useCallback((id: string) => outbox().discard(id), [outbox]);
+
   const loadOlder = useCallback(
     (sessionId: string) => {
       const history = store.history(sessionId);
@@ -254,8 +283,27 @@ export function RelayProvider({ children }: { children: ReactNode }) {
 
   const unpairedNotice = wasUnpaired ? t('relay.unpaired') : null;
   const value = useMemo<RelayContextValue>(
-    () => ({ loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, prime, readSession, loadOlder, act, query }),
-    [loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, prime, readSession, loadOlder, act, query],
+    () => ({
+      loaded,
+      unpairedNotice,
+      machine,
+      connection,
+      store,
+      pairWith,
+      unpair,
+      refresh,
+      watch,
+      prime,
+      readSession,
+      loadOlder,
+      act,
+      query,
+      sendMessage,
+      retryMessage,
+      takeBackMessage,
+      discardMessage,
+    }),
+    [loaded, unpairedNotice, machine, connection, store, pairWith, unpair, refresh, watch, prime, readSession, loadOlder, act, query, sendMessage, retryMessage, takeBackMessage, discardMessage],
   );
 
   return <RelayContext.Provider value={value}>{children}</RelayContext.Provider>;
@@ -288,6 +336,13 @@ export function useHistory(sessionId: string): HistoryView | undefined {
   const { store } = useRelay();
   useStoreVersion(store);
   return store.history(sessionId);
+}
+
+/** Messages sent to the session that its history does not show yet. */
+export function useOutgoing(sessionId: string): readonly OutgoingMessage[] {
+  const { store } = useRelay();
+  useStoreVersion(store);
+  return store.outgoing(sessionId);
 }
 
 /** Problems to show above the session list: sources that failed to list, and the Mac's self-check. */

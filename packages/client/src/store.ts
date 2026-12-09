@@ -1,4 +1,5 @@
 import type { HealthReport, MacMessage, Session, SessionEvent, SourceError } from '@agent-relay/protocol';
+import { eventIdentity, expired, matchDelivered, type Delivered, type OutgoingMessage } from './outgoing';
 
 export interface MachineInfo {
   machineId: string;
@@ -26,9 +27,35 @@ export function sortSessions(sessions: Iterable<Session>): Session[] {
   return [...sessions].sort((a, b) => rank(a) - rank(b) || b.lastActivityAt - a.lastActivityAt);
 }
 
+/** What the phone changed about a session before the Mac says so too (a rename, read / unread, a stop). */
+export interface LocalChange {
+  title?: string;
+  unread?: boolean;
+  /** 'idle': the turn was stopped (any status but running agrees). */
+  status?: Session['status'];
+}
+
+/** Told when an outgoing message showed up in the agent's history. */
+export type DeliveredListener = (delivered: Delivered) => void;
+
+const NONE: readonly OutgoingMessage[] = [];
+/** Events remembered per session as already standing for a sent message. */
+const MAX_CLAIMED = 200;
+
+function agrees(session: Session, change: LocalChange): boolean {
+  return (
+    (change.title === undefined || session.title === change.title) &&
+    (change.unread === undefined || Boolean(session.unread) === change.unread) &&
+    (change.status === undefined || (change.status === 'idle' ? session.status !== 'running' : session.status === change.status))
+  );
+}
+
 /**
  * Applies Mac messages to an in-memory view. Framework-agnostic: React binds it
  * with useSyncExternalStore(store.subscribe, store.getVersion).
+ *
+ * It also holds what the phone did that the Mac has not shown yet: messages being sent (see
+ * outgoing.ts) and changes to sessions (`setLocal`), shown until the Mac's own state catches up.
  */
 export class SessionStore {
   machine: MachineInfo | undefined;
@@ -39,8 +66,18 @@ export class SessionStore {
   private sessions = new Map<string, Session>();
   private histories = new Map<string, HistoryView>();
   private sorted: Session[] | undefined;
+  private shown: Session[] | undefined;
   private version = 0;
   private readonly listeners = new Set<() => void>();
+  private outgoingBySession = new Map<string, readonly OutgoingMessage[]>();
+  private claimed = new Map<string, Set<string>>();
+  private local = new Map<string, { change: LocalChange; until: number; base?: Session; shown?: Session }>();
+  private onDelivered: DeliveredListener | undefined;
+
+  /** Who wants to know when a sent message shows up in history (one listener; undefined to stop). */
+  setDeliveredListener(listener: DeliveredListener | undefined): void {
+    this.onDelivered = listener;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -52,6 +89,7 @@ export class SessionStore {
   private changed(): void {
     this.version += 1;
     this.sorted = undefined;
+    this.shown = undefined;
     for (const listener of this.listeners) listener();
   }
 
@@ -70,6 +108,7 @@ export class SessionStore {
         this.sessions = new Map(message.sessions.map((s) => [s.id, s]));
         this.rev = message.rev;
         this.errors = message.errors;
+        this.settleLocal();
         break;
       case 'sessions_patch':
         if (message.baseRev !== this.rev) {
@@ -80,6 +119,7 @@ export class SessionStore {
         for (const id of message.removed) this.sessions.delete(id);
         this.rev = message.rev;
         this.errors = message.errors;
+        this.settleLocal();
         break;
       case 'health':
         this.health = { checkedAt: message.checkedAt, checks: message.checks };
@@ -123,6 +163,7 @@ export class SessionStore {
         } else {
           this.histories.set(message.sessionId, { events: message.events, receivedAt: now, hasMore, stable });
         }
+        this.reconcile(message.sessionId);
         break;
       }
       default:
@@ -134,11 +175,147 @@ export class SessionStore {
 
   list(): Session[] {
     this.sorted ??= sortSessions(this.sessions.values());
-    return this.sorted;
+    if (!this.local.size) return this.sorted;
+    this.shown ??= this.sorted.map((s) => this.overlaid(s));
+    return this.shown;
   }
 
   get(sessionId: string): Session | undefined {
-    return this.sessions.get(sessionId);
+    const session = this.sessions.get(sessionId);
+    return session && this.overlaid(session);
+  }
+
+  // -------------------------------------------------------------------------
+  // What the phone did that the Mac has not shown yet
+  // -------------------------------------------------------------------------
+
+  /** Shows `change` on the session until the Mac's list agrees, `dropLocal` undoes it, or `ttlMs` passes. */
+  setLocal(sessionId: string, change: LocalChange, ttlMs = 15_000, now = Date.now()): void {
+    const previous = this.local.get(sessionId)?.change;
+    this.local.set(sessionId, { change: { ...previous, ...change }, until: now + ttlMs });
+    this.changed();
+  }
+
+  /** Takes back a change that did not happen (the Mac refused it). */
+  dropLocal(sessionId: string, key?: keyof LocalChange): void {
+    const entry = this.local.get(sessionId);
+    if (!entry) return;
+    const change = { ...entry.change };
+    if (key) delete change[key];
+    if (key && Object.keys(change).length) this.local.set(sessionId, { change, until: entry.until });
+    else this.local.delete(sessionId);
+    this.changed();
+  }
+
+  /** Messages sent to the session that its history does not show yet, oldest first. */
+  outgoing(sessionId: string): readonly OutgoingMessage[] {
+    return this.outgoingBySession.get(sessionId) ?? NONE;
+  }
+
+  addOutgoing(message: OutgoingMessage): void {
+    this.outgoingBySession.set(message.sessionId, [...this.outgoing(message.sessionId), message]);
+    this.changed();
+  }
+
+  updateOutgoing(id: string, patch: Partial<Omit<OutgoingMessage, 'id' | 'sessionId'>>): void {
+    for (const [sessionId, list] of this.outgoingBySession) {
+      const index = list.findIndex((m) => m.id === id);
+      if (index < 0) continue;
+      const next = [...list];
+      const updated: OutgoingMessage = { ...list[index]!, ...patch };
+      for (const key of Object.keys(patch) as (keyof typeof patch)[]) if (patch[key] === undefined) delete (updated as Partial<OutgoingMessage>)[key];
+      next[index] = updated;
+      this.outgoingBySession.set(sessionId, next);
+      // Accepted after its history arrived: it may be there already.
+      this.reconcile(sessionId);
+      this.changed();
+      return;
+    }
+  }
+
+  removeOutgoing(id: string): OutgoingMessage | undefined {
+    for (const [sessionId, list] of this.outgoingBySession) {
+      const message = list.find((m) => m.id === id);
+      if (!message) continue;
+      this.setOutgoing(sessionId, list.filter((m) => m !== message));
+      this.changed();
+      return message;
+    }
+    return undefined;
+  }
+
+  /** Lets go of sent messages that will not show up and of local changes past their time. */
+  tick(now = Date.now()): void {
+    let any = false;
+    for (const [sessionId, list] of this.outgoingBySession) {
+      const kept = list.filter((m) => !expired(m, this.sessions.get(sessionId), now));
+      if (kept.length !== list.length) {
+        this.setOutgoing(sessionId, kept);
+        any = true;
+      }
+    }
+    for (const [sessionId, entry] of this.local) {
+      if (entry.until <= now) {
+        this.local.delete(sessionId);
+        any = true;
+      }
+    }
+    if (any) this.changed();
+  }
+
+  /** Something to `tick` for. */
+  get hasLocalState(): boolean {
+    return this.local.size > 0 || [...this.outgoingBySession.values()].some((list) => list.some((m) => m.state === 'sent'));
+  }
+
+  private setOutgoing(sessionId: string, list: readonly OutgoingMessage[]): void {
+    if (list.length) this.outgoingBySession.set(sessionId, list);
+    else this.outgoingBySession.delete(sessionId);
+  }
+
+  /** Drops the outgoing messages the session's history now shows. */
+  private reconcile(sessionId: string): void {
+    const list = this.outgoingBySession.get(sessionId);
+    const history = this.histories.get(sessionId);
+    if (!list?.length || !history?.events.length) return;
+    let claimed = this.claimed.get(sessionId);
+    const matches = matchDelivered(list, history.events, this.machine?.clockOffsetMs ?? 0, claimed ?? new Set(), history.receivedAt);
+    if (!matches.length) return;
+    if (!claimed) this.claimed.set(sessionId, (claimed = new Set()));
+    for (const { event } of matches) {
+      const id = eventIdentity(event);
+      if (id !== undefined) claimed.add(id);
+    }
+    while (claimed.size > MAX_CLAIMED) claimed.delete(claimed.values().next().value!);
+    const delivered = new Set(matches.map((m) => m.message));
+    this.setOutgoing(
+      sessionId,
+      list.filter((m) => !delivered.has(m)),
+    );
+    for (const match of matches) this.onDelivered?.(match);
+  }
+
+  private overlaid(session: Session): Session {
+    const entry = this.local.get(session.id);
+    if (!entry) return session;
+    if (entry.base === session && entry.shown) return entry.shown;
+    const { title, unread, status } = entry.change;
+    const shown: Session = { ...session };
+    if (title !== undefined) shown.title = title;
+    if (unread === true) shown.unread = true;
+    else if (unread === false) delete shown.unread;
+    if (status !== undefined && !(status === 'idle' && session.status !== 'running')) shown.status = status;
+    entry.base = session;
+    entry.shown = shown;
+    return shown;
+  }
+
+  /** Forgets local changes the Mac's list now agrees with (or whose session is gone). */
+  private settleLocal(): void {
+    for (const [sessionId, entry] of this.local) {
+      const session = this.sessions.get(sessionId);
+      if (!session || agrees(session, entry.change)) this.local.delete(sessionId);
+    }
   }
 
   /**
@@ -167,6 +344,9 @@ export class SessionStore {
     this.health = undefined;
     this.sessions.clear();
     this.histories.clear();
+    this.outgoingBySession.clear();
+    this.claimed.clear();
+    this.local.clear();
     this.changed();
   }
 }

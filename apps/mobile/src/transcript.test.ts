@@ -1,3 +1,4 @@
+import type { OutgoingMessage } from '@agent-relay/client';
 import type { SessionEvent } from '@agent-relay/protocol';
 import { describe, expect, it } from 'vitest';
 import { basename, buildRows, formatDuration, runCategories, todoChanges, type Row } from './transcript';
@@ -70,6 +71,33 @@ describe('transcript rows', () => {
   it('never folds the running turn and says what is happening', () => {
     const rows = buildRows(conversation(), 'running', new Set());
     expect(shape(rows).slice(-4)).toEqual(['user', 'turn:live:0:open', 'tool:Bash:live', 'live:tool']);
+  });
+
+  it("shows a message sent from the phone at the end, and its turn at work once the Mac took it", () => {
+    const sent = (over: Partial<OutgoingMessage>): OutgoingMessage => ({
+      id: 'm',
+      sessionId: 's',
+      text: 'Push it',
+      images: [],
+      createdAt: at(200),
+      placement: 'turn',
+      state: 'sending',
+      ...over,
+    });
+    // Sending: the message, and the turn before it is over even if the Mac already says "running".
+    let rows = buildRows(conversation(), 'running', new Set(), [sent({})]);
+    expect(shape(rows).slice(-3)).toEqual(['user', 'turn:done:1', 'user']);
+    const mine = rows.at(-1)!;
+    expect(mine.type === 'user' && mine.outgoing).toMatchObject({ id: 'm', state: 'sending', placement: 'turn' });
+    // Taken: its own turn is at work.
+    rows = buildRows(conversation(), false, new Set(), [sent({ state: 'sent', sentAt: at(201) })]);
+    expect(shape(rows).slice(-3)).toEqual(['user', 'turn:live:0:open', 'live:working']);
+    // Failed: nothing at work.
+    rows = buildRows(conversation(), false, new Set(), [sent({ state: 'failed', error: 'no' })]);
+    expect(shape(rows).slice(-2)).toEqual(['turn:done:1', 'user']);
+    // Queued behind a running turn: after it, and the running turn stays as it is.
+    rows = buildRows(conversation(), 'running', new Set(), [sent({ state: 'sent', placement: 'queued' })]);
+    expect(shape(rows).slice(-4)).toEqual(['turn:live:0:open', 'tool:Bash:live', 'live:tool', 'user']);
   });
 
   it('keeps a turn that waits for the user open', () => {

@@ -16,13 +16,14 @@ import {
   Square,
   X,
 } from 'lucide-react-native';
-import { useMemo, useRef, useState } from 'react';
+import { forwardRef, useImperativeHandle, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { haptic } from '../haptics';
 import { useT } from '../i18n';
+import type { Draft } from '../relay/outbox';
 import { newClientMsgId, useRelay } from '../relay/RelayProvider';
-import { prepareImage, uploadImage, type PreparedImage } from '../relay/uploads';
+import { prepareImage, type PreparedImage } from '../relay/uploads';
 import { radius, space, type, useTheme } from '../theme';
 import { ActionSheet, Sheet, type SheetAction } from './Sheet';
 import { useToast } from './Toast';
@@ -31,52 +32,63 @@ interface Attachment {
   key: string;
   uri: string;
   prepared?: PreparedImage;
-  /** Set once uploaded (kept for a retry of the same message). */
-  uploadId?: string;
-  progress?: number;
   error?: boolean;
 }
 
 type Panel = 'add' | 'commands' | 'model' | 'effort' | 'modes' | null;
 
+export interface ComposerHandle {
+  /** Puts a message back in the box (a failed send, to change it). */
+  restore(draft: Draft): void;
+}
+
 /**
  * Message box for a session the phone can write to: text, images, and the session's options (model,
  * effort, plan mode) as chips under the text. One round button: Send (↑), or Stop (■) while the agent
  * works and the box is empty. While Claude works, a send queues after the turn; hold Send to steer.
+ * Send hands the message to the conversation at once (see relay/outbox.ts) and empties the box.
  */
-export function Composer({
-  session,
-  bottomInset,
-  options,
-  optionsPending,
-  setOption,
-}: {
-  session: Session;
-  bottomInset: number;
-  options?: SessionOptions;
-  /** Options are on their way: hold their place so the row doesn't shift when they arrive. */
-  optionsPending?: boolean;
-  setOption: (key: 'model' | 'effort' | 'plan', value: string) => Promise<void>;
-}) {
+export const Composer = forwardRef<
+  ComposerHandle,
+  {
+    session: Session;
+    /** The agent is at work, or about to be with a message just sent: a send waits for that turn. */
+    busy: boolean;
+    bottomInset: number;
+    options?: SessionOptions;
+    /** Options are on their way: hold their place so the row doesn't shift when they arrive. */
+    optionsPending?: boolean;
+    setOption: (key: 'model' | 'effort' | 'plan', value: string) => Promise<void>;
+    /** A message was handed over (the screen shows the newest end). */
+    onSent?: () => void;
+  }
+>(function Composer({ session, busy, bottomInset, options, optionsPending, setOption, onSent }, ref) {
   const t = useTheme();
   const tr = useT();
   const toast = useToast();
-  const { act, connection } = useRelay();
+  const { act, connection, store, sendMessage } = useRelay();
   const { height } = useWindowDimensions();
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [busy, setBusy] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [commandFilter, setCommandFilter] = useState('');
   // With the keyboard up, the home-indicator inset is under the keyboard: drop it.
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
-  // Reused when retrying the same message, so the Mac never sends it twice.
-  const clientMsgId = useRef(newClientMsgId());
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      restore: (draft) => {
+        setText((current) => (current.trim() ? `${draft.text}\n${current}` : draft.text));
+        setAttachments((list) => [...draft.images.map((prepared) => ({ key: newClientMsgId(), uri: prepared.uri, prepared })), ...list].slice(0, MAX_IMAGES_PER_MESSAGE));
+      },
+    }),
+    [],
+  );
 
   const running = session.status === 'running';
-  const canSteer = session.source === 'orca' && running;
+  const canSteer = session.source === 'orca' && busy;
   const canStop = running && (session.source === 'orca' || session.source === 'antigravity');
   // Antigravity always stops for real; Orca does when its RPC answers (options loaded).
   const hardStop = session.source === 'antigravity' || Boolean(options && Object.keys(options).length);
@@ -102,12 +114,6 @@ export function Composer({
     [commands, slash],
   );
 
-  const resetFailure = () => {
-    if (!failure) return;
-    setFailure(null);
-    clientMsgId.current = newClientMsgId();
-  };
-
   const addImages = async (camera: boolean) => {
     try {
       if (camera) {
@@ -122,7 +128,6 @@ export function Composer({
         ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1 })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: room > 1, selectionLimit: room, quality: 1 });
       if (result.canceled) return;
-      resetFailure();
       for (const asset of result.assets.slice(0, room)) {
         const key = newClientMsgId();
         setAttachments((list) => [...list, { key, uri: asset.uri }]);
@@ -142,8 +147,13 @@ export function Composer({
       setStopping(true);
       const result = await act({ type: 'stop_session', sessionId: session.id });
       setStopping(false);
-      if (result.ok) toast(result.detail === 'interrupted' || session.source === 'antigravity' ? tr('composer.stopped') : tr('composer.stopRequested'));
-      else {
+      if (result.ok) {
+        // 'idle': the turn had ended already.
+        const cut = result.detail === 'interrupted' || result.detail === 'idle' || session.source === 'antigravity';
+        // Cut off at once: show it stopped now rather than when the Mac's list next says so.
+        if (cut) store.setLocal(session.id, { status: 'idle' }, 15_000);
+        toast(cut ? tr('composer.stopped') : tr('composer.stopRequested'));
+      } else {
         haptic.error();
         toast(result.error ?? tr('composer.stopFailed'), 'error');
       }
@@ -156,46 +166,14 @@ export function Composer({
   };
 
   const preparing = attachments.some((a) => !a.prepared && !a.error);
-  const send = async (steer: boolean) => {
-    if ((!trimmed && !attachments.length) || busy || preparing) return;
+  const send = (steer: boolean) => {
+    const images = attachments.flatMap((a) => (a.prepared ? [a.prepared] : []));
+    if ((!trimmed && !images.length) || preparing || !online) return;
     haptic.select();
-    setBusy(true);
-    setFailure(null);
-    try {
-      const ready = attachments.filter((a) => a.prepared);
-      const ids: string[] = [];
-      for (const attachment of ready) {
-        let id = attachment.uploadId;
-        if (!id) {
-          id = await uploadImage(act, attachment.prepared!, (progress) =>
-            setAttachments((list) => list.map((a) => (a.key === attachment.key ? { ...a, progress } : a))),
-          );
-          const uploaded = id;
-          setAttachments((list) => list.map((a) => (a.key === attachment.key ? { ...a, uploadId: uploaded } : a)));
-        }
-        ids.push(id);
-      }
-      const result = await act({
-        type: 'send_message',
-        sessionId: session.id,
-        text: trimmed,
-        mode: canSteer && steer ? 'now' : 'queue',
-        clientMsgId: clientMsgId.current,
-        ...(ids.length ? { images: ids } : {}),
-      });
-      if (!result.ok) throw new Error(result.error ?? tr('composer.sendFailed'));
-      setText('');
-      setAttachments([]);
-      clientMsgId.current = newClientMsgId();
-      if (result.detail === 'system') toast(tr('composer.sentSystem'));
-      else if (canSteer && steer) toast(tr('composer.steered'));
-      else if (running) toast(tr('composer.queued'));
-    } catch (err) {
-      haptic.error();
-      setFailure(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    sendMessage({ sessionId: session.id, text: trimmed, images, placement: !busy ? 'turn' : canSteer && steer ? 'steer' : 'queued' });
+    setText('');
+    setAttachments([]);
+    onSent?.();
   };
 
   const choose = async (key: 'model' | 'effort' | 'plan', value: string, done?: string) => {
@@ -219,19 +197,12 @@ export function Composer({
   ];
 
   const showStop = canStop && !trimmed && !attachments.length;
-  const disabled = showStop ? stopping : (!trimmed && !attachments.length) || busy || preparing || !online;
+  const disabled = showStop ? stopping : (!trimmed && !attachments.length) || preparing || !online;
   const filteredCommands = commands.filter((c) => !commandFilter.trim() || c.name.toLowerCase().includes(commandFilter.trim().toLowerCase()));
 
   return (
     <View style={[styles.wrap, { paddingBottom: space.sm + (keyboardVisible ? 0 : bottomInset), backgroundColor: t.bg }]}>
-      {failure ? (
-        <Text style={[type.small, styles.note, { color: t.bad }]} accessibilityRole="alert" numberOfLines={3}>
-          {failure} ·{' '}
-          <Text style={{ fontWeight: '600' }} onPress={() => void send(false)}>
-            {tr('common.retry')}
-          </Text>
-        </Text>
-      ) : running && (trimmed || attachments.length) ? (
+      {busy && (trimmed || attachments.length) ? (
         <Text style={[type.meta, styles.note, { color: t.muted }]}>{canSteer ? tr('composer.queueHint') : tr('composer.queueHintPlain')}</Text>
       ) : null}
       {suggestions.length ? (
@@ -265,33 +236,23 @@ export function Composer({
                   <View style={[StyleSheet.absoluteFill, styles.thumbOverlay]}>
                     <ActivityIndicator size="small" color="#fff" />
                   </View>
-                ) : busy && a.progress !== undefined && a.progress < 1 ? (
-                  <View style={[StyleSheet.absoluteFill, styles.thumbOverlay]}>
-                    <Text style={[type.badge, { color: '#fff' }]}>{Math.round(a.progress * 100)}%</Text>
-                  </View>
                 ) : null}
-                {!busy ? (
-                  <Pressable
-                    onPress={() => setAttachments((list) => list.filter((x) => x.key !== a.key))}
-                    hitSlop={8}
-                    style={styles.thumbRemove}
-                    accessibilityRole="button"
-                    accessibilityLabel={tr('composer.removeImage')}
-                  >
-                    <X size={11} color="#fff" strokeWidth={3} />
-                  </Pressable>
-                ) : null}
+                <Pressable
+                  onPress={() => setAttachments((list) => list.filter((x) => x.key !== a.key))}
+                  hitSlop={8}
+                  style={styles.thumbRemove}
+                  accessibilityRole="button"
+                  accessibilityLabel={tr('composer.removeImage')}
+                >
+                  <X size={11} color="#fff" strokeWidth={3} />
+                </Pressable>
               </View>
             ))}
           </ScrollView>
         ) : null}
         <TextInput
           value={text}
-          onChangeText={(value) => {
-            setText(value);
-            // Edited text is a new message, not a retry.
-            resetFailure();
-          }}
+          onChangeText={setText}
           placeholder={online ? tr('composer.placeholder', { agent }) : tr('composer.offline')}
           placeholderTextColor={t.faint}
           multiline
@@ -346,7 +307,7 @@ export function Composer({
             ) : null}
           </ScrollView>
           <Pressable
-            onPress={() => (showStop ? stop() : void send(false))}
+            onPress={() => (showStop ? stop() : send(false))}
             onLongPress={() => {
               if (!canSteer || (!trimmed && !attachments.length)) return;
               haptic.press();
@@ -359,7 +320,7 @@ export function Composer({
             accessibilityLabel={showStop ? tr('composer.stop') : tr('composer.send')}
             accessibilityHint={canSteer && trimmed ? tr('composer.holdToSteer') : undefined}
           >
-            {busy || stopping ? (
+            {stopping ? (
               <ActivityIndicator size="small" color={showStop ? t.text : t.onPrimary} />
             ) : showStop ? (
               <Square size={13} color={t.text} fill={t.text} />
@@ -375,8 +336,8 @@ export function Composer({
         visible={panel === 'modes'}
         onClose={() => setPanel(null)}
         actions={[
-          { icon: ListEnd, title: tr('composer.queue'), description: tr('composer.queueDescription'), onPress: () => void send(false) },
-          { icon: CornerDownRight, title: tr('composer.steer'), description: tr('composer.steerDescription'), onPress: () => void send(true) },
+          { icon: ListEnd, title: tr('composer.queue'), description: tr('composer.queueDescription'), onPress: () => send(false) },
+          { icon: CornerDownRight, title: tr('composer.steer'), description: tr('composer.steerDescription'), onPress: () => send(true) },
         ]}
       />
       <ActionSheet
@@ -455,7 +416,7 @@ export function Composer({
       </Sheet>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   wrap: { paddingHorizontal: space.md, paddingTop: space.xs },

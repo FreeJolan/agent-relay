@@ -56,7 +56,7 @@ import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
 import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
-import { OrcaRuntime, type OrcaSessionOptions } from './orca-runtime';
+import { OrcaRuntime, OrcaRuntimeError, type OrcaSessionOptions } from './orca-runtime';
 import { ReadState, ReadStateError } from './read-state';
 import { UploadStore, type Upload } from './uploads';
 import { PendingStore } from './pending';
@@ -78,6 +78,17 @@ const IDLE_REFRESH_MS = 4 * 60_000;
 const WATCH_MIN_INTERVAL_MS = 4_000;
 /** Re-read a running session at least this often even without a change signal. */
 const WATCH_FALLBACK_MS = 30_000;
+/**
+ * After the phone sends a message or stops a turn, the session changes within seconds: for this long
+ * its history is checked every HURRY_TICK_MS (a stat of the transcript) and pushed as soon as it
+ * changes, at most HURRY_PUSHES times, and the session list is re-read at HURRY_LIST_AFTER_MS.
+ */
+const HURRY_MS = 20_000;
+const HURRY_TICK_MS = 600;
+const HURRY_PUSHES = 3;
+const HURRY_LIST_AFTER_MS = [400, 1_500, 4_000];
+/** How long a send that timed out is remembered (a retry meanwhile gets the same answer). */
+const UNCERTAIN_SEND_MS = 60_000;
 const MAX_READ_LIMIT = 100;
 /** Idle self-heartbeat on the Mac channel: ~720 Upstash commands a day. */
 const CHANNEL_HEARTBEAT_MS = 120_000;
@@ -131,6 +142,9 @@ interface PhoneState {
   locale: Locale;
   /** Optional protocol parts the phone said it understands in `hello`. */
   features: Set<PhoneFeature>;
+  /** The history read and push in progress (one at a time per phone), and its session. */
+  pushing?: Promise<void>;
+  pushingFor?: string;
 }
 
 export class RelayService {
@@ -140,6 +154,9 @@ export class RelayService {
   private releaseAwake: (() => void) | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private idleTimer: NodeJS.Timeout | undefined;
+  /** Sessions the phone just acted on: until when to keep checking them quickly, and pushes left. */
+  private readonly hurried = new Map<string, { until: number; pushes: number }>();
+  private hurryTimer: NodeJS.Timeout | undefined;
   /** Work done in the current polling period (logged when polling stops). */
   private pollStats = { startedAt: 0, listCallsAtStart: 0, historyReads: 0, upstash: upstashUsage() };
   private usageMark = upstashUsage();
@@ -264,6 +281,7 @@ export class RelayService {
     if (this.pollTimer) clearInterval(this.pollTimer);
     if (this.idleTimer) clearInterval(this.idleTimer);
     if (this.usageTimer) clearInterval(this.usageTimer);
+    if (this.hurryTimer) clearInterval(this.hurryTimer);
     this.hooks.stop();
     this.log('daemon_stop');
   }
@@ -542,17 +560,34 @@ export class RelayService {
     const key = `${deviceId}:${String(request.clientMsgId).slice(0, 80)}`;
     let result = this.sent.get(key);
     const repeated = Boolean(result);
+    const startedAt = Date.now();
     if (!result) {
       const nativeId = session.id.slice(session.id.indexOf(':') + 1);
-      result = session.source === 'orca' ? this.sendOrca(nativeId, text, images, request.mode === 'now') : this.sendAntigravity(session.id, nativeId, text, images);
-      this.sent.set(key, result);
+      const sending = session.source === 'orca' ? this.sendOrca(nativeId, text, images, request.mode === 'now') : this.sendAntigravity(session.id, nativeId, text, images);
+      result = sending;
+      this.sent.set(key, sending);
       if (this.sent.size > 500) this.sent.delete(this.sent.keys().next().value!);
+      // What went through is final; after a failure a retry tries again. After a timeout the agent
+      // may have the message after all: a retry within a minute gets the same answer (the phone sees
+      // the message in history meanwhile if it arrived).
+      const forget = () => {
+        if (this.sent.get(key) === sending) this.sent.delete(key);
+      };
+      void sending.then(
+        (outcome) => {
+          if (outcome.ok) return;
+          if (outcome.uncertain) setTimeout(forget, UNCERTAIN_SEND_MS).unref();
+          else forget();
+        },
+        forget,
+      );
     }
     const outcome = await result;
     if (!repeated) {
       const error = outcome.error ? render('en', outcome.error) : undefined;
       audit({ deviceId, action: 'send_message', sessionId: session.id, mode: request.mode ?? 'queue', chars: text.length, images: images.length, preview: text.slice(0, 200), ok: outcome.ok, delivery: outcome.delivery, error });
-      this.log('message_sent', { deviceId, sessionId: session.id, ok: outcome.ok, delivery: outcome.delivery, error });
+      this.log('message_sent', { deviceId, sessionId: session.id, ok: outcome.ok, delivery: outcome.delivery, error, ms: Date.now() - startedAt });
+      if (outcome.ok) this.hurry(session.id);
     }
     reply(outcome);
   }
@@ -608,23 +643,30 @@ export class RelayService {
     } else if (session.source === 'orca' && session.canSend) {
       const nativeId = session.id.slice('orca:'.length);
       // Orca's own Stop (an interrupt) when its RPC is reachable; otherwise a "stop now" message.
+      let answered = false;
       let interrupted = false;
       try {
         interrupted = await this.orcaRuntime.cancel(nativeId);
+        answered = true;
       } catch (err) {
         this.log('orca_runtime_error', { op: 'cancel', error: err instanceof Error ? err.message : String(err) });
       }
-      result = interrupted ? { ok: true } : await this.registry.adapter<OrcaAdapter>('orca')!.stop(nativeId);
-      if (interrupted) {
-        audit({ deviceId, action: 'stop_session', sessionId: session.id, ok: true, how: 'interrupt' });
-        this.log('session_stop_requested', { deviceId, sessionId: session.id, ok: true, how: 'interrupt' });
-        return this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok: true, detail: 'interrupted' });
+      if (answered) {
+        // Not running any more (the turn ended while the phone asked): nothing to stop, and no
+        // "stop now" message that would start a turn of its own.
+        const how = interrupted ? 'interrupt' : 'not_running';
+        audit({ deviceId, action: 'stop_session', sessionId: session.id, ok: true, how });
+        this.log('session_stop_requested', { deviceId, sessionId: session.id, ok: true, how });
+        this.hurry(session.id);
+        return this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok: true, detail: interrupted ? 'interrupted' : 'idle' });
       }
+      result = await this.registry.adapter<OrcaAdapter>('orca')!.stop(nativeId);
     } else {
       return reply(false, m('error.cannotStop'));
     }
     audit({ deviceId, action: 'stop_session', sessionId: session.id, ok: result.ok, ...(result.error ? { error: render('en', result.error) } : {}) });
     this.log('session_stop_requested', { deviceId, sessionId: session.id, ok: result.ok });
+    if (result.ok) this.hurry(session.id);
     reply(result.ok, result.error);
   }
 
@@ -735,7 +777,12 @@ export class RelayService {
       await this.orcaRuntime.send(nativeId, text, images.map((i) => i.path), now);
       return { ok: true, delivery: 'user' };
     } catch (err) {
-      return { ok: false, error: m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }) };
+      const timedOut = err instanceof OrcaRuntimeError && err.code === 'runtime_timeout';
+      return {
+        ok: false,
+        error: m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }),
+        ...(timedOut ? { uncertain: true as const } : {}),
+      };
     }
   }
 
@@ -1102,29 +1149,88 @@ export class RelayService {
   }
 
   /**
+   * The phone just sent a message to (or stopped) this session: show what follows soon. The list is
+   * re-read a few times (the session turns "running" or idle), and its history is checked often for
+   * a while (the message itself, the first reply).
+   */
+  private hurry(sessionId: string): void {
+    this.hurried.set(sessionId, { until: Date.now() + HURRY_MS, pushes: HURRY_PUSHES });
+    for (const delay of HURRY_LIST_AFTER_MS) setTimeout(() => void this.refreshSessions(true).catch(() => {}), delay).unref();
+    this.hurryTimer ??= setInterval(() => void this.hurryTick(), HURRY_TICK_MS);
+  }
+
+  private async hurryTick(): Promise<void> {
+    const now = Date.now();
+    for (const [sessionId, entry] of this.hurried) if (entry.until < now || entry.pushes <= 0) this.hurried.delete(sessionId);
+    if (!this.hurried.size) {
+      clearInterval(this.hurryTimer);
+      this.hurryTimer = undefined;
+      return;
+    }
+    await Promise.all(
+      this.onlinePhones().flatMap(([deviceId, phone]) => {
+        const entry = phone.watching ? this.hurried.get(phone.watching) : undefined;
+        if (!entry) return [];
+        return [
+          this.pushWatched(deviceId, phone, false, true).then((pushed) => {
+            if (pushed) entry.pushes -= 1;
+          }),
+        ];
+      }),
+    ).catch(() => {});
+  }
+
+  /**
    * Push the watched session's history when it may have changed: its activity
    * time in the list or its transcript file moved, or (running sessions only)
    * the last read is older than WATCH_FALLBACK_MS. Reads are the expensive part
-   * (an Orca CLI call each), so they are never issued just because time passed.
+   * (an Orca CLI call each), so they are never issued just because time passed;
+   * `quick` (right after the phone acted) skips the minimum interval between reads.
+   * One read at a time per phone. Resolves true when something was pushed.
    */
-  private async pushWatched(deviceId: string, phone: PhoneState, force: boolean): Promise<void> {
+  private async pushWatched(deviceId: string, phone: PhoneState, force: boolean, quick = false): Promise<boolean> {
+    // A newer change can wait for the next tick. Opening a session waits only for a read of the same
+    // session (one of another session drops its result anyway).
+    while (phone.pushing) {
+      if (!force) return false;
+      if (phone.pushingFor !== phone.watching) break;
+      await phone.pushing.catch(() => {});
+    }
+    let pushed = false;
+    const run = this.readAndPush(deviceId, phone, force, quick).then((sent) => {
+      pushed = sent;
+    });
+    phone.pushing = run;
+    phone.pushingFor = phone.watching ?? undefined;
+    try {
+      await run;
+    } finally {
+      if (phone.pushing === run) {
+        phone.pushing = undefined;
+        phone.pushingFor = undefined;
+      }
+    }
+    return pushed;
+  }
+
+  private async readAndPush(deviceId: string, phone: PhoneState, force: boolean, quick: boolean): Promise<boolean> {
     const sessionId = phone.watching;
-    if (!sessionId) return;
+    if (!sessionId) return false;
     const session = this.sessions.get(sessionId);
-    if (session?.noHistory) return;
+    if (session?.noHistory) return false;
     const now = Date.now();
     const signal = `${session?.lastActivityAt ?? ''}|${this.registry.historyToken(sessionId) ?? ''}`;
     const stale = session?.status === 'running' && now - (phone.watchedReadAt ?? 0) > WATCH_FALLBACK_MS;
-    if (!force && signal === phone.watchedSignal && !stale) return;
-    if (!force && now - (phone.watchedReadAt ?? 0) < WATCH_MIN_INTERVAL_MS) return;
+    if (!force && signal === phone.watchedSignal && !stale) return false;
+    if (!force && !quick && now - (phone.watchedReadAt ?? 0) < WATCH_MIN_INTERVAL_MS) return false;
     phone.watchedReadAt = now;
     this.pollStats.historyReads += 1;
     const page = await this.registry.read(sessionId, WATCH_HISTORY_LIMIT, undefined, phone.locale);
-    if (phone.watching !== sessionId) return; // switched meanwhile
+    if (phone.watching !== sessionId) return false; // switched meanwhile
     phone.watchedSignal = signal;
     const events = eventsFor(phone.features, page.events);
     const hash = historyHash(events);
-    if (!force && hash === phone.watchedHash) return;
+    if (!force && hash === phone.watchedHash) return false;
     phone.watchedHash = hash;
     // Phones that merge deltas get only what changed since the last push (a running session adds a
     // few events at a time; the full window is 50-70 KB with tool details).
@@ -1161,6 +1267,7 @@ export class RelayService {
       ...(from !== undefined ? { from } : {}),
       ...(reset ? { reset: true as const } : {}),
     });
+    return true;
   }
 
 

@@ -57,14 +57,7 @@ export function ImageThumb({
   const tr = useT();
   const open = useOpenImage();
   const { image: loaded, error, retry } = useSessionImage(sessionId, image);
-  let width = max;
-  let height = Math.round(max * 0.66);
-  const size = loaded ?? (image.width && image.height ? { width: image.width, height: image.height } : undefined);
-  if (size) {
-    const k = Math.min(max / size.width, max / size.height, 1.5);
-    width = Math.max(48, Math.round(size.width * k));
-    height = Math.max(48, Math.round(size.height * k));
-  }
+  const { width, height } = fitted(max, loaded ?? (image.width && image.height ? { width: image.width, height: image.height } : undefined));
   return (
     <Pressable
       onPress={() => (error ? retry() : loaded ? open({ sessionId, refs: gallery, index }) : undefined)}
@@ -88,6 +81,33 @@ export function ImageThumb({
         </View>
       )}
     </Pressable>
+  );
+}
+
+/** Thumbnail size for an image that fits `max` (the same for a sent image and its copy in history). */
+function fitted(max: number, size: { width: number; height: number } | undefined): { width: number; height: number } {
+  if (!size) return { width: max, height: Math.round(max * 0.66) };
+  const k = Math.min(max / size.width, max / size.height, 1.5);
+  return { width: Math.max(48, Math.round(size.width * k)), height: Math.max(48, Math.round(size.height * k)) };
+}
+
+/** Images of a message being sent, from the phone itself; `progress` (0..1) while they upload. */
+export function LocalImageStrip({ images, max = 200, progress }: { images: { uri: string; width: number; height: number }[]; max?: number; progress?: number }) {
+  const t = useTheme();
+  const size = images.length > 1 ? Math.min(max, 120) : max;
+  return (
+    <View style={styles.strip}>
+      {images.map((image, index) => (
+        <View key={`${index}:${image.uri.slice(-24)}`} style={[styles.thumb, fitted(size, image), { backgroundColor: t.raised, borderColor: t.line }]}>
+          <Image source={{ uri: image.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          {progress !== undefined && progress < 1 ? (
+            <View style={[StyleSheet.absoluteFill, styles.center, styles.uploading]}>
+              <Text style={[type.badge, { color: '#fff' }]}>{Math.round(progress * 100)}%</Text>
+            </View>
+          ) : null}
+        </View>
+      ))}
+    </View>
   );
 }
 
@@ -269,6 +289,7 @@ const styles = StyleSheet.create({
   thumbState: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: space.xs, padding: space.sm },
   strip: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   center: { alignItems: 'center', justifyContent: 'center' },
+  uploading: { backgroundColor: 'rgba(0,0,0,0.4)' },
   viewer: { flex: 1, backgroundColor: '#000' },
   viewerBar: { position: 'absolute', left: 0, right: 0, top: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: space.md },
   viewerButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: 'rgba(0,0,0,0.5)', alignItems: 'center', justifyContent: 'center' },

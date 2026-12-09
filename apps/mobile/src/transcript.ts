@@ -9,6 +9,7 @@
  *   ("Read 3 files and ran 2 commands"); a run of one call shows as that call's line.
  * - Questions and plans the agent submitted are rows of their own.
  */
+import type { OutgoingImage, OutgoingMessage } from '@agent-relay/client';
 import type { EventImage, SessionEvent, ToolDetail } from '@agent-relay/protocol';
 
 export type ToolCategory = 'read' | 'search' | 'list' | 'shell' | 'edit' | 'web' | 'mcp' | 'agent' | 'todos' | 'other';
@@ -25,8 +26,11 @@ export interface RunItem {
 
 export type TurnState = 'live' | 'waiting' | 'done' | 'interrupted' | 'failed';
 
+/** A message the phone sent that history does not show yet: what its row says about it. */
+export type OutgoingState = Pick<OutgoingMessage, 'id' | 'state' | 'placement' | 'progress' | 'delivery' | 'error'>;
+
 export type Row =
-  | { type: 'user'; key: string; text?: string; images?: EventImage[]; ts?: number }
+  | { type: 'user'; key: string; text?: string; images?: EventImage[]; ts?: number; outgoing?: OutgoingState; localImages?: OutgoingImage[] }
   | { type: 'turn'; key: string; turn: string; state: TurnState; startedAt?: number; endedAt?: number; folded: number; open: boolean }
   | { type: 'prose'; key: string; text: string; ts?: number; answer: boolean }
   | { type: 'thinking'; key: string; item: RunItem }
@@ -233,13 +237,24 @@ const VISIBLE_WHEN_FOLDED = new Set<Row['type']>(['notice', 'error', 'ask', 'pla
 /**
  * Rows for the conversation, oldest first. `live`: the last turn is in progress — 'running', or
  * 'waiting' for the user (a question, a plan to approve); either way it does not fold. `open`: turn
- * keys the user expanded.
+ * keys the user expanded. `outgoing`: messages sent from the phone that history does not show yet,
+ * at the end; one that starts a turn (the agent was idle) shows that turn at work once the Mac took
+ * it, and the turn before it is over.
  */
-export function buildRows(events: SessionEvent[], live: 'running' | 'waiting' | false, open: ReadonlySet<string>): Row[] {
+export function buildRows(
+  events: SessionEvent[],
+  live: 'running' | 'waiting' | false,
+  open: ReadonlySet<string>,
+  outgoing: readonly OutgoingMessage[] = [],
+): Row[] {
   const turns = splitTurns(keyEvents(events));
   const rows: Row[] = [];
+  const pending = [...outgoing].sort((a, b) => a.createdAt - b.createdAt);
+  const starting = pending.filter((m) => m.placement === 'turn' && m.state !== 'failed').at(-1);
+  // The phone's message starts the next turn: the one before it is over.
+  const lastLive = starting ? false : live;
   turns.forEach((turn, index) => {
-    const isLive = live !== false && index === turns.length - 1;
+    const isLive = lastLive !== false && index === turns.length - 1;
     if (turn.user) {
       const e = turn.user.event;
       rows.push({
@@ -250,19 +265,19 @@ export function buildRows(events: SessionEvent[], live: 'running' | 'waiting' | 
         ...(e.ts !== undefined ? { ts: e.ts } : {}),
       });
     }
-    const body = bodyRows(turn.body, isLive && live === 'running', turn.user?.event.ts);
+    const body = bodyRows(turn.body, isLive && lastLive === 'running', turn.user?.event.ts);
     const times = [turn.user?.event.ts, ...turn.body.map((b) => b.event.ts)].filter((ts): ts is number => ts !== undefined);
     const startedAt = times.length ? Math.min(...times) : undefined;
     const endedAt = times.length ? Math.max(...times) : undefined;
 
     if (isLive) {
-      const state = live === 'waiting' ? 'waiting' : 'live';
+      const state = lastLive === 'waiting' ? 'waiting' : 'live';
       if (turn.user) rows.push({ type: 'turn', key: `${turn.key}-bar`, turn: turn.key, state, ...(startedAt !== undefined ? { startedAt } : {}), folded: 0, open: true });
       rows.push(...body);
       const last = turn.body.at(-1)?.event;
       const lastRow = body.at(-1);
       const label: LiveLabel =
-        live === 'waiting'
+        lastLive === 'waiting'
           ? { kind: 'waiting' }
           : last?.kind === 'thinking'
           ? { kind: 'thinking' }
@@ -309,6 +324,27 @@ export function buildRows(events: SessionEvent[], live: 'running' | 'waiting' | 
     const files = changedFiles(turn.body.map((b) => b.event));
     if (files.length) rows.push({ type: 'files', key: `${turn.key}-files`, files });
   });
+  for (const message of pending) {
+    const key = `out-${message.id}`;
+    rows.push({
+      type: 'user',
+      key,
+      ...(message.text ? { text: message.text } : {}),
+      ...(message.images.length ? { localImages: message.images } : {}),
+      outgoing: {
+        id: message.id,
+        state: message.state,
+        placement: message.placement,
+        ...(message.progress !== undefined ? { progress: message.progress } : {}),
+        ...(message.delivery ? { delivery: message.delivery } : {}),
+        ...(message.error ? { error: message.error } : {}),
+      },
+    });
+    if (message === starting && message.state === 'sent') {
+      rows.push({ type: 'turn', key: `${key}-bar`, turn: key, state: 'live', startedAt: message.sentAt ?? message.createdAt, folded: 0, open: true });
+      rows.push({ type: 'live', key: `${key}-live`, label: { kind: 'working' } });
+    }
+  }
   return rows;
 }
 
