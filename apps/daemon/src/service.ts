@@ -16,6 +16,9 @@ import { DecryptError, isSealed, SecureChannel, verifyPairingProof, fromB64u } f
 import {
   macChannel,
   MAX_IMAGES_PER_MESSAGE,
+  parseHave,
+  seqDigests,
+  syncPlan,
   MAX_MESSAGE_CHARS,
   PHONE_TIMEOUT_MS,
   phoneChannel,
@@ -54,6 +57,7 @@ import { errorText, LocalizedError, m, render, type Locale, type Text } from './
 import { HooksServer } from './hooks-server';
 import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
 import { OrcaRuntime, type OrcaSessionOptions } from './orca-runtime';
+import { ReadState, ReadStateError } from './read-state';
 import { UploadStore, type Upload } from './uploads';
 import { PendingStore } from './pending';
 import { holdAwake } from './power';
@@ -77,6 +81,11 @@ const WATCH_FALLBACK_MS = 30_000;
 const MAX_READ_LIMIT = 100;
 /** Idle self-heartbeat on the Mac channel: ~720 Upstash commands a day. */
 const CHANNEL_HEARTBEAT_MS = 120_000;
+/**
+ * While a phone is online it heartbeats through this channel every 30 s, so 45 s of silence means
+ * the subscription went deaf: probe sooner than when idle, so the phone is not left waiting.
+ */
+const CHANNEL_HEARTBEAT_ONLINE_MS = 45_000;
 /** Re-run the self-check this often while a phone is online (it costs a few Orca CLI calls). */
 const HEALTH_MAX_AGE_MS = 10 * 60_000;
 /** A forced self-check (from the phone) reuses a result this fresh. */
@@ -114,6 +123,8 @@ interface PhoneState {
   /** Change signals seen at the last history read: list activity time + file token. */
   watchedSignal?: string;
   watchedReadAt?: number;
+  /** What the phone said it holds of the watched session (`watch_session.have`), until the first push. */
+  watchHave?: string;
   /** Publishes to one phone go out in order. */
   queue: Promise<unknown>;
   /** Language the phone asked for in `hello` (text the Mac sends is rendered in it). */
@@ -156,6 +167,8 @@ export class RelayService {
   private readonly images = new ImageCache();
   /** Orca's own RPC: model / effort / plan options, images, a real stop. */
   private readonly orcaRuntime = new OrcaRuntime();
+  private readonly readState = new ReadState(this.orcaRuntime);
+  private readStateRun: Promise<void> | undefined;
   /** Images phones uploaded for their next message. */
   private readonly uploads = new UploadStore();
   /** The model the phone picked per Antigravity conversation (used for its next messages). */
@@ -219,7 +232,7 @@ export class RelayService {
       });
     this.subscription = keepSubscribed(this.redis, macChannel(this.config.machineId), {
       heartbeat: {
-        intervalMs: CHANNEL_HEARTBEAT_MS,
+        intervalMs: () => (this.pollTimer ? CHANNEL_HEARTBEAT_ONLINE_MS : CHANNEL_HEARTBEAT_MS),
         timeoutMs: 15_000,
         message: JSON.stringify({ k: 'hb', machineId: this.config.machineId, pid: process.pid }),
       },
@@ -245,6 +258,7 @@ export class RelayService {
   }
 
   stop(): void {
+    this.readState.flush();
     this.subscription?.stop();
     this.releaseAwake?.();
     if (this.pollTimer) clearInterval(this.pollTimer);
@@ -397,6 +411,8 @@ export class RelayService {
         });
         if (Date.now() - this.lastRefreshAt < SNAPSHOT_REUSE_MS) {
           // Fast path: show the recent list at once; the refresh below sends a patch if anything moved.
+          // Orca's unread state is a quick local call: include it, so the dots don't pop in later.
+          if (await this.readState.refreshOrca(800)) this.publishSessions(this.baseSessions, this.errors);
           this.sendSnapshot(deviceId);
           await this.refreshSessions();
         } else {
@@ -438,7 +454,13 @@ export class RelayService {
         phone.watchedHash = undefined;
         phone.watchedGroups = undefined;
         phone.watchedSignal = undefined;
-        if (request.sessionId) await this.pushWatched(deviceId, phone, true);
+        phone.watchHave = typeof request.have === 'string' ? request.have.slice(0, 4_000) : undefined;
+        if (request.sessionId) {
+          await this.pushWatched(deviceId, phone, true);
+          // Opened: no longer unread on any phone (and in Orca once readWatched has told it).
+          if (this.sessions.get(request.sessionId)?.unread) this.publishSessions(this.baseSessions, this.errors);
+          void this.readWatched().catch(() => {});
+        }
         break;
       case 'send_message':
         await this.handleSend(deviceId, request);
@@ -473,6 +495,9 @@ export class RelayService {
       case 'compact_session':
       case 'rename_session':
         await this.handleSessionCommand(deviceId, request);
+        break;
+      case 'mark_read':
+        await this.handleMarkRead(deviceId, request);
         break;
       case 'answer':
       case 'decide':
@@ -840,6 +865,65 @@ export class RelayService {
     reply(true);
   }
 
+  private async handleMarkRead(deviceId: string, request: Extract<PhoneRequest, { type: 'mark_read' }>): Promise<void> {
+    const reply = (ok: boolean, error?: Text) =>
+      this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok, ...(error ? { error: render(this.localeOf(deviceId), error) } : {}) });
+    const session = this.sessions.get(request.sessionId);
+    if (!session) return reply(false, m('error.invalidSessionId'));
+    try {
+      await this.readState.mark(session, request.read === true);
+    } catch (err) {
+      if (err instanceof ReadStateError && err.reason === 'needs_desktop') return reply(false, m('error.unreadNeedsDesktop'));
+      return reply(false, m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }));
+    }
+    this.publishSessions(this.baseSessions, this.errors);
+    reply(true);
+    // Orca recomputes its verdict in the desktop window; pick it up.
+    if (session.source === 'orca') setTimeout(() => void this.refreshReadState().catch(() => {}), 600).unref();
+  }
+
+  /** Sessions open on an online phone. */
+  private viewing(): Set<string> {
+    const ids = new Set<string>();
+    for (const [, phone] of this.phones) {
+      // A session without history (an Orca terminal without a session id) shows nothing to read.
+      if (phone.watching && this.isOnline(phone) && !this.sessions.get(phone.watching)?.noHistory) ids.add(phone.watching);
+    }
+    return ids;
+  }
+
+  /**
+   * A session open on an online phone is being read, like a chat on the desktop's screen: whatever
+   * arrives in it is marked read, in Orca too (the list already shows it read, see `viewing`).
+   */
+  private async readWatched(): Promise<void> {
+    let marked = false;
+    for (const id of this.viewing()) {
+      const session = this.sessions.get(id);
+      if (session?.source !== 'orca' || !this.readState.isUnread(session)) continue;
+      try {
+        await this.readState.mark(session, true);
+        marked = true;
+      } catch {
+        // Orca not reachable: the dot stays until it is.
+      }
+    }
+    if (marked) this.publishSessions(this.baseSessions, this.errors);
+  }
+
+  /** Orca's unread verdict changed (read or new turns on the desktop): push it. One at a time. */
+  private refreshReadState(): Promise<void> {
+    this.readStateRun ??= (async () => {
+      try {
+        if (await this.readState.refreshOrca(2_000)) this.publishSessions(this.baseSessions, this.errors);
+        await this.readWatched();
+      } finally {
+        this.readStateRun = undefined;
+      }
+    })();
+    return this.readStateRun;
+  }
+
   private handleResolution(deviceId: string, request: Extract<PhoneRequest, { type: 'answer' | 'decide' }>): void {
     const reply = (ok: boolean, error?: Text) =>
       this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok, ...(error ? { error: render(this.localeOf(deviceId), error) } : {}) });
@@ -917,6 +1001,8 @@ export class RelayService {
     try {
       await this.refreshSessions();
       await Promise.all(online.map(([deviceId, phone]) => this.pushWatched(deviceId, phone, false)));
+      // Orca's unread state comes after the pushes and never holds up the next tick.
+      void this.refreshReadState().catch(() => {});
       if (!this.health || Date.now() - this.health.checkedAt > HEALTH_MAX_AGE_MS) void this.checkHealth().catch(() => {});
     } catch (err) {
       this.log('poll_failed', { error: err instanceof Error ? err.message : String(err) });
@@ -935,6 +1021,7 @@ export class RelayService {
         const { sessions, errors } = await this.registry.list({ force, ...(maxAgeMs !== undefined ? { maxAgeMs } : {}) });
         this.lastRefreshAt = Date.now();
         this.baseSessions = sessions;
+        this.readState.prune(sessions, new Set(errors.map((e) => e.source)));
         this.releaseAnsweredElsewhere(sessions);
         return { changed: this.publishSessions(sessions, errors) };
       } finally {
@@ -949,11 +1036,14 @@ export class RelayService {
    * bumps `rev` and pushes the diff to every online phone.
    */
   private publishSessions(base: Session[], errors: SourceError[]): boolean {
-    const merged = base.map((session) => {
-      const pending = this.pending.forSession(session.id);
-      if (!pending) return session;
-      return { ...session, pending, status: pending.kind === 'question' ? ('waiting_answer' as const) : ('needs_approval' as const) };
-    });
+    const merged = this.readState.apply(
+      base.map((session) => {
+        const pending = this.pending.forSession(session.id);
+        if (!pending) return session;
+        return { ...session, pending, status: pending.kind === 'question' ? ('waiting_answer' as const) : ('needs_approval' as const) };
+      }),
+      this.viewing(),
+    );
     const { upserts, removed } = diffSessions(this.sessions, merged);
     const errorsChanged = JSON.stringify(errors) !== JSON.stringify(this.errors);
     if (upserts.length === 0 && removed.length === 0 && !errorsChanged) return false;
@@ -1038,16 +1128,38 @@ export class RelayService {
     phone.watchedHash = hash;
     // Phones that merge deltas get only what changed since the last push (a running session adds a
     // few events at a time; the full window is 50-70 KB with tool details).
+    const rich = phone.features.has('rich-history');
     const groups = page.stable ? seqHashes(events) : undefined;
-    const from = !force && groups && phone.features.has('rich-history') && phone.watchedGroups ? firstChangedSeq(phone.watchedGroups, groups) : undefined;
+    let from = !force && groups && rich && phone.watchedGroups ? firstChangedSeq(phone.watchedGroups, groups) : undefined;
+    // On opening, a phone that kept this history says what it holds: send only what is new, or the
+    // whole window with `reset` when its copy cannot be continued.
+    let reset = false;
+    const have = force ? phone.watchHave : undefined;
+    phone.watchHave = undefined;
+    if (have !== undefined && page.stable && rich) {
+      const plan = syncPlan(parseHave(have), seqDigests(events));
+      if (plan === 'reset') reset = true;
+      else from = plan.from;
+    }
     phone.watchedGroups = groups;
+    const sent = from === undefined ? events : events.filter((e) => e.seq >= from);
+    if (force) {
+      this.log('history_opened', {
+        deviceId,
+        mode: reset ? 'reset' : from !== undefined ? 'delta' : 'full',
+        events: sent.length,
+        of: events.length,
+        kb: Math.round(Buffer.byteLength(JSON.stringify(sent)) / 102.4) / 10,
+      });
+    }
     this.send(deviceId, {
       type: 'history',
       sessionId,
-      events: from === undefined ? events : events.filter((e) => e.seq >= from),
+      events: sent,
       hasMore: page.hasMore,
       ...(page.stable ? { stable: true as const } : {}),
       ...(from !== undefined ? { from } : {}),
+      ...(reset ? { reset: true as const } : {}),
     });
   }
 

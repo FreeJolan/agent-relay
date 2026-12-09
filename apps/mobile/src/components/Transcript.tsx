@@ -32,8 +32,8 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { router } from 'expo-router';
-import { createContext, memo, useContext, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { createContext, memo, useContext, useEffect, useState } from 'react';
+import { ActivityIndicator, Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { haptic } from '../haptics';
 import { useT, type T } from '../i18n';
 import { useNow } from '../relay/RelayProvider';
@@ -733,7 +733,50 @@ export function previousTodoLists(keyed: { key: string; event: SessionEvent }[])
   return map;
 }
 
+/**
+ * The conversation's shape while its history is on the way (a first visit; later ones show the
+ * phone's copy at once): pinned to the bottom like the real thing, so the content takes its place
+ * instead of jumping in.
+ */
+export function TranscriptSkeleton() {
+  const t = useTheme();
+  const tr = useT();
+  const [pulse] = useState(() => new Animated.Value(0.55));
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 700, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.55, duration: 700, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  const line = (width: `${number}%`) => <View style={[styles.skeletonLine, { backgroundColor: t.raised, width }]} />;
+  return (
+    <Animated.View style={[styles.skeleton, { opacity: pulse }]} accessible accessibilityLabel={tr('session.loading')}>
+      <View style={[styles.skeletonBubble, { backgroundColor: t.userBubble, width: '58%' }]} />
+      <View style={styles.skeletonBlock}>
+        {line('94%')}
+        {line('88%')}
+        {line('52%')}
+      </View>
+      <View style={[styles.skeletonBubble, { backgroundColor: t.userBubble, width: '40%' }]} />
+      <View style={styles.skeletonBlock}>
+        {line('90%')}
+        {line('76%')}
+        {line('84%')}
+        {line('35%')}
+      </View>
+    </Animated.View>
+  );
+}
+
 const styles = StyleSheet.create({
+  skeleton: { flex: 1, justifyContent: 'flex-end', paddingHorizontal: space.lg, paddingBottom: space.md, gap: space.lg },
+  skeletonBubble: { alignSelf: 'flex-end', height: 40, borderRadius: radius.card },
+  skeletonBlock: { gap: 10 },
+  skeletonLine: { height: 12, borderRadius: 6 },
   block: { paddingHorizontal: space.lg, paddingVertical: 3 },
   lineRow: { flexDirection: 'row', alignItems: 'flex-start', gap: space.sm, minHeight: 32, paddingVertical: 6 },
   lineIcon: { width: 16, marginTop: 1.5 },

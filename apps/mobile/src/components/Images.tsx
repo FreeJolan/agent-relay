@@ -46,7 +46,8 @@ export function ImageThumb({
   label,
 }: {
   sessionId: string;
-  image: ImageRef;
+  /** History images say how big they are, so the placeholder already has the final size. */
+  image: ImageRef & { width?: number; height?: number };
   gallery: ImageRef[];
   index: number;
   max?: number;
@@ -58,10 +59,11 @@ export function ImageThumb({
   const { image: loaded, error, retry } = useSessionImage(sessionId, image);
   let width = max;
   let height = Math.round(max * 0.66);
-  if (loaded) {
-    const k = Math.min(max / loaded.width, max / loaded.height, 1.5);
-    width = Math.max(48, Math.round(loaded.width * k));
-    height = Math.max(48, Math.round(loaded.height * k));
+  const size = loaded ?? (image.width && image.height ? { width: image.width, height: image.height } : undefined);
+  if (size) {
+    const k = Math.min(max / size.width, max / size.height, 1.5);
+    width = Math.max(48, Math.round(size.width * k));
+    height = Math.max(48, Math.round(size.height * k));
   }
   return (
     <Pressable

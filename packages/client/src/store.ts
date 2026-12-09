@@ -15,6 +15,8 @@ export interface HistoryView {
   hasMore: boolean;
   /** seqs are stable, so pages are merged rather than replaced. */
   stable: boolean;
+  /** Loaded from the phone's own copy; the Mac has not confirmed it yet. */
+  cached?: true;
 }
 
 /** Sessions waiting on the user first, then running ones, then the rest by recency. */
@@ -86,7 +88,10 @@ export class SessionStore {
         const existing = this.histories.get(message.sessionId);
         const stable = message.stable === true;
         const hasMore = message.hasMore === true;
-        if (message.from !== undefined) {
+        if (message.reset) {
+          // The phone's copy could not be continued: this window replaces all of it.
+          this.histories.set(message.sessionId, { events: message.events, receivedAt: now, hasMore, stable });
+        } else if (message.from !== undefined) {
           // A delta: replaces what we hold from `from` on. Without a base to merge into, take it as is
           // (older events can still be paged in).
           const kept = existing?.stable ? existing.events.filter((e) => e.seq < message.from!) : [];
@@ -103,9 +108,12 @@ export class SessionStore {
           const older = message.events.filter((e) => e.seq < oldest);
           this.histories.set(message.sessionId, { ...existing, events: [...older, ...existing.events], hasMore });
         } else if (existing?.stable && stable && message.events.length > 0) {
-          // A fresh newest window: keep the older pages already loaded.
+          // A fresh newest window. Older pages already loaded stay when they lead into it; a copy
+          // that doesn't reach it, or the phone's own copy the Mac didn't continue (it sends `from`
+          // or `reset` for those), is replaced: keeping it would leave a hole in the middle.
           const first = message.events[0]!.seq;
-          const kept = existing.events.filter((e) => e.seq < first);
+          const continues = !existing.cached && (existing.events.at(-1)?.seq ?? Number.NEGATIVE_INFINITY) >= first;
+          const kept = continues ? existing.events.filter((e) => e.seq < first) : [];
           this.histories.set(message.sessionId, {
             events: [...kept, ...message.events],
             receivedAt: now,
@@ -131,6 +139,21 @@ export class SessionStore {
 
   get(sessionId: string): Session | undefined {
     return this.sessions.get(sessionId);
+  }
+
+  /**
+   * Shows a history kept on the phone until the Mac's push arrives (which merges into it or, with
+   * `reset`, replaces it). Ignored when the session's history is already here.
+   */
+  seedHistory(sessionId: string, view: Omit<HistoryView, 'cached' | 'receivedAt'> & { receivedAt?: number }): void {
+    if (this.histories.has(sessionId) || view.events.length === 0) return;
+    this.histories.set(sessionId, { ...view, receivedAt: view.receivedAt ?? 0, cached: true });
+    this.changed();
+  }
+
+  /** Histories held now (to keep some on the phone). */
+  heldHistories(): IterableIterator<[string, HistoryView]> {
+    return this.histories.entries();
   }
 
   history(sessionId: string): HistoryView | undefined {

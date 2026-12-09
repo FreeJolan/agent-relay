@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ImageRef, Session, SessionEvent } from '@agent-relay/protocol';
+import { base64ImageSize, sizeFields } from '../image-size';
 import type { ImageSource } from '../images';
 import { LocalizedError, m, render, type Locale } from '../i18n';
 import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
@@ -121,7 +122,9 @@ export function rolloutToEvents(sessionId: string, lines: { seq: number; line: R
         // Pasted images are data URLs in the message: `<line>.<content index>`.
         const images = Array.isArray(p.content)
           ? (p.content as { type?: string; image_url?: unknown }[]).flatMap((c, i) =>
-              c?.type === 'input_image' && typeof c.image_url === 'string' && c.image_url.startsWith('data:image/') ? [{ id: `${seq}.${i}` }] : [],
+              c?.type === 'input_image' && typeof c.image_url === 'string' && c.image_url.startsWith('data:image/')
+                ? [{ id: `${seq}.${i}`, ...sizeFields(base64ImageSize(c.image_url.slice(c.image_url.indexOf(',') + 1))) }]
+                : [],
             )
           : [];
         if (text || images.length) events.push({ ...base, kind: 'user_msg', ...(text ? { text } : {}), ...(images.length ? { images } : {}) });

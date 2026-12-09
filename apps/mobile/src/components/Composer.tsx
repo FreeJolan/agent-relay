@@ -48,11 +48,14 @@ export function Composer({
   session,
   bottomInset,
   options,
+  optionsPending,
   setOption,
 }: {
   session: Session;
   bottomInset: number;
   options?: SessionOptions;
+  /** Options are on their way: hold their place so the row doesn't shift when they arrive. */
+  optionsPending?: boolean;
   setOption: (key: 'model' | 'effort' | 'plan', value: string) => Promise<void>;
 }) {
   const t = useTheme();
@@ -301,8 +304,18 @@ export function Composer({
             <Pressable onPress={() => setPanel('add')} hitSlop={6} style={[styles.round, { backgroundColor: t.raised }]} accessibilityRole="button" accessibilityLabel={tr('composer.add')}>
               <Plus size={18} color={t.text} strokeWidth={2.2} />
             </Pressable>
+          ) : optionsPending ? (
+            <View style={[styles.round, { backgroundColor: t.raised, opacity: 0.5 }]}>
+              <Plus size={18} color={t.muted} strokeWidth={2.2} />
+            </View>
           ) : null}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} style={{ flex: 1 }}>
+            {optionsPending && !options ? (
+              <>
+                <View style={[styles.chip, styles.chipPlaceholder, { backgroundColor: t.raised, width: 84 }]} />
+                <View style={[styles.chip, styles.chipPlaceholder, { backgroundColor: t.raised, width: 64 }]} />
+              </>
+            ) : null}
             {options?.models?.length ? (
               <Pressable onPress={() => setPanel('model')} style={[styles.chip, { backgroundColor: t.raised }]} accessibilityRole="button" accessibilityLabel={tr('composer.model')}>
                 <Text style={[type.small, { color: t.text }]} numberOfLines={1}>
@@ -458,6 +471,7 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center', gap: space.xs },
   chips: { gap: 6, alignItems: 'center', paddingHorizontal: 2 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 32, paddingHorizontal: 11, borderRadius: radius.pill, maxWidth: 190 },
+  chipPlaceholder: { opacity: 0.6 },
   round: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
   search: { flexDirection: 'row', alignItems: 'center', gap: space.sm, borderRadius: radius.control, paddingHorizontal: space.md, height: 40, marginHorizontal: space.lg, marginBottom: space.md },
   searchInput: { flex: 1, fontSize: 16, paddingVertical: 0 },

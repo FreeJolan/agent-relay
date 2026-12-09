@@ -56,6 +56,8 @@ export interface RelayClientOptions {
   helloRetryMs?: number;
   /** Language for text the Mac sends (health checks, errors). Change it with setLocale(). */
   locale?: UiLocale;
+  /** What the app holds of a session's history (`describeHistory`), sent when it watches it again. */
+  describeHeld?: (sessionId: string) => string | undefined;
   /** Optional protocol parts this app understands (sent in `hello`). */
   features?: PhoneFeature[];
 }
@@ -128,10 +130,11 @@ export class RelayClient {
    * Which session's history the Mac should push (null = none). Idempotent, and
    * re-sent automatically after every reconnect (on `welcome`).
    */
-  watch(sessionId: string | null): void {
+  /** `have`: what the phone already holds of the session (`describeHistory`), so less is sent. */
+  watch(sessionId: string | null, have?: string): void {
     if (sessionId === this.watching) return;
     this.watching = sessionId;
-    this.request({ type: 'watch_session', sessionId });
+    this.request({ type: 'watch_session', sessionId, ...(sessionId && have ? { have } : {}) });
   }
 
   // -------------------------------------------------------------------------
@@ -286,7 +289,10 @@ export class RelayClient {
     if (message.type === 'welcome') {
       this.welcomed = true;
       this.heartbeatSentAt = undefined;
-      if (this.watching) this.request({ type: 'watch_session', sessionId: this.watching });
+      if (this.watching) {
+        const have = this.options.describeHeld?.(this.watching);
+        this.request({ type: 'watch_session', sessionId: this.watching, ...(have ? { have } : {}) });
+      }
       this.scheduleHeartbeat(this.options.heartbeatMs ?? PHONE_HEARTBEAT_MS);
     }
     const rtt = message.type === 'heartbeat_ack' && this.heartbeatSentAt ? now - this.heartbeatSentAt : undefined;

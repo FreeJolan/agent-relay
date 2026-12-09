@@ -17,7 +17,12 @@ export interface KeepSubscribedOptions {
    * half-open TCP stream would otherwise leave the subscriber deaf with no
    * error. Each probe costs one Upstash command.
    */
-  heartbeat?: { intervalMs: number; timeoutMs: number; message: string };
+  heartbeat?: {
+    /** Silence before a probe; a function is read on every check (e.g. shorter while phones are online). */
+    intervalMs: number | (() => number);
+    timeoutMs: number;
+    message: string;
+  };
   minBackoffMs?: number;
   maxBackoffMs?: number;
 }
@@ -63,7 +68,7 @@ export function keepSubscribed(
       if (probeSentAt && now - probeSentAt > heartbeat.timeoutMs) {
         onEvent?.({ type: 'heartbeat_missed', waitedMs: now - probeSentAt });
         controller.abort();
-      } else if (!probeSentAt && now - lastAliveAt >= heartbeat.intervalMs) {
+      } else if (!probeSentAt && now - lastAliveAt >= (typeof heartbeat.intervalMs === 'function' ? heartbeat.intervalMs() : heartbeat.intervalMs)) {
         probeSentAt = now;
         // A failed publish is a network problem too; the timeout catches it.
         client.publish(channel, heartbeat.message).catch(() => {});

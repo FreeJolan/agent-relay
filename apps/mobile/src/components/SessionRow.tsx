@@ -1,5 +1,4 @@
 import type { Session } from '@agent-relay/protocol';
-import { router } from 'expo-router';
 import { CircleX, MessageCircleQuestionMark, Orbit, Sparkle, SquareTerminal, Terminal } from 'lucide-react-native';
 import { memo } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -23,12 +22,16 @@ export function StatusDot({ session }: { session: Session }) {
   return <View style={[styles.dot, { backgroundColor: session.status === 'idle' ? t.faint : statusColor(session, t) }]} />;
 }
 
-/** The status column of a row: spinner while working, a question mark when it needs you. */
+/**
+ * The status column of a row: spinner while working, a question mark when it needs you, a blue dot
+ * when something in it is unread.
+ */
 function StatusGlyph({ session }: { session: Session }) {
   const t = useTheme();
   if (needsYou(session)) return <MessageCircleQuestionMark size={16} color={t.attention} strokeWidth={2.2} />;
   if (session.status === 'running') return <ActivityIndicator size="small" color={t.warn} style={{ transform: [{ scale: 0.8 }] }} />;
   if (session.status === 'error') return <CircleX size={15} color={t.bad} strokeWidth={2.2} />;
+  if (session.unread) return <View style={[styles.unreadDot, { backgroundColor: t.accent }]} />;
   return <View style={[styles.dot, { backgroundColor: t.faint, opacity: 0.6 }]} />;
 }
 
@@ -38,7 +41,19 @@ export function AgentMark({ session, size = 13, color }: { session: Session; siz
   return <Icon size={size} color={color} strokeWidth={2} />;
 }
 
-export const SessionRow = memo(function SessionRow({ session, now }: { session: Session; now: number }) {
+export const SessionRow = memo(function SessionRow({
+  session,
+  now,
+  onOpen,
+  onLongPress,
+}: {
+  session: Session;
+  now: number;
+  /** Opens the session (stable: rows are memoized). */
+  onOpen: (sessionId: string) => void;
+  /** Row actions (mark read / unread). */
+  onLongPress?: (session: Session) => void;
+}) {
   const t = useTheme();
   const tr = useT();
   const pending = session.pending;
@@ -55,20 +70,23 @@ export const SessionRow = memo(function SessionRow({ session, now }: { session: 
   const where = [agentName(session), session.project].filter(Boolean).join(' · ');
   return (
     <Pressable
-      onPress={() => router.push({ pathname: '/session/[id]', params: { id: session.id } })}
+      onPress={() => onOpen(session.id)}
+      onLongPress={onLongPress ? () => onLongPress(session) : undefined}
       style={({ pressed }) => [styles.row, pressed && { backgroundColor: t.pressed }]}
       accessibilityRole="button"
-      accessibilityLabel={tr('sessionRow.a11y', { title: session.title, status: statusLabel(session.status, tr) })}
+      accessibilityLabel={
+        tr('sessionRow.a11y', { title: session.title, status: statusLabel(session.status, tr) }) + (session.unread ? `, ${tr('sessionRow.unread')}` : '')
+      }
     >
       <View style={styles.status}>
         <StatusGlyph session={session} />
       </View>
       <View style={styles.main}>
         <View style={styles.titleLine}>
-          <Text style={[type.rowTitle, { color: t.text, flex: 1 }]} numberOfLines={1}>
+          <Text style={[type.rowTitle, { color: t.text, flex: 1 }, session.unread && styles.unreadTitle]} numberOfLines={1}>
             {session.title}
           </Text>
-          <Text style={[type.meta, { color: t.muted }]}>{relativeTime(session.lastActivityAt, tr, now)}</Text>
+          <Text style={[type.meta, { color: session.unread ? t.accent : t.muted }]}>{relativeTime(session.lastActivityAt, tr, now)}</Text>
         </View>
         {preview || prefix ? (
           <Text style={[type.rowSubtitle, { color: t.secondary }]} numberOfLines={2}>
@@ -94,4 +112,6 @@ const styles = StyleSheet.create({
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   footer: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 1 },
   dot: { width: 8, height: 8, borderRadius: 4 },
+  unreadDot: { width: 10, height: 10, borderRadius: 5 },
+  unreadTitle: { fontWeight: '700' },
 });

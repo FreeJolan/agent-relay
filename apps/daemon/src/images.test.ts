@@ -63,7 +63,8 @@ describe('images', () => {
     });
     const user = events.find((e) => e.kind === 'user_msg')!;
     const result = events.find((e) => e.kind === 'tool_result')!;
-    expect(user.images).toEqual([{ id: '0.1' }]);
+    // The size comes from the PNG header, so the phone can size the placeholder before loading it.
+    expect(user.images).toEqual([{ id: '0.1', width: 2, height: 1 }]);
     expect(result.images).toHaveLength(1);
     const a = await claudeImage(path, user.images![0]!.id);
     expect('data' in a && a.data.equals(Buffer.from(PNG, 'base64'))).toBe(true);

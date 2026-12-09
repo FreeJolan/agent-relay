@@ -11,7 +11,12 @@ export interface UpstashConfig {
   url: string;
   /** Standard (read-write) REST token. */
   token: string;
+  /** Per-command limit (default `COMMAND_TIMEOUT_MS`). */
+  timeoutMs?: number;
 }
+
+/** How long one REST command may take; a message to a phone is a few KB to ~70 KB. */
+export const COMMAND_TIMEOUT_MS = 12_000;
 
 export class UpstashError extends Error {
   constructor(
@@ -93,20 +98,34 @@ export function upstashConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Upst
 export class Upstash {
   constructor(private readonly config: UpstashConfig) {}
 
-  /** Runs one Redis command, e.g. `command('GET', 'key')`. */
+  /**
+   * Runs one Redis command, e.g. `command('GET', 'key')`. Gives up after `COMMAND_TIMEOUT_MS`: a
+   * pooled connection the network silently dropped (an idle VPN or NAT mapping) would otherwise
+   * hang until the HTTP client's own five-minute limit, holding up everything queued behind it.
+   */
   async command<T = unknown>(...args: (string | number)[]): Promise<T> {
     const payload = JSON.stringify(args);
     countCommand(String(args[0]).toUpperCase());
     usage.requestBytes += Buffer.byteLength(payload);
-    const res = await fetch(this.config.url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.config.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: payload,
-    });
-    const text = await res.text();
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetch(this.config.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.config.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: payload,
+        signal: AbortSignal.timeout(this.config.timeoutMs ?? COMMAND_TIMEOUT_MS),
+      });
+      text = await res.text();
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new UpstashError(`${String(args[0])} timed out`, 0);
+      }
+      throw err;
+    }
     usage.responseBytes += Buffer.byteLength(text);
     let body: { result?: T; error?: string };
     try {
