@@ -3,6 +3,7 @@ import { router } from 'expo-router';
 import { Check, FolderGit2, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { relativeTime } from '../format';
 import { useT } from '../i18n';
@@ -30,6 +31,7 @@ function Segment({ label, selected, disabled, onPress, t }: { label: string; sel
 
 export default function NewTaskScreen() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const tr = useT();
   const { query, act, connection } = useRelay();
   const [targets, setTargets] = useState<LaunchTargets | null>(null);
@@ -125,7 +127,7 @@ export default function NewTaskScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: t.grouped }}>
       {nav}
-      <KeyboardAwareScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled" bottomOffset={24}>
+      <KeyboardAwareScrollView contentContainerStyle={[styles.page, { paddingBottom: 48 + insets.bottom }]} keyboardShouldPersistTaps="handled" bottomOffset={24}>
         <View style={[styles.segments, { backgroundColor: t.raised }]}>
           <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => setSource('orca')} t={t} />
           <Segment label="Antigravity" selected={source === 'antigravity'} disabled={!agAvailable} onPress={() => setSource('antigravity')} t={t} />

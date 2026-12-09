@@ -1,6 +1,7 @@
 import type { HealthCheck, HealthGroup } from '@agent-relay/protocol';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { relativeTime } from '../format';
 import { fixText, groupTitle, macProblems } from '../health-text';
 import { useT } from '../i18n';
@@ -49,6 +50,7 @@ function CheckRow({ check, last }: { check: HealthCheck; last: boolean }) {
 /** The Mac's self-check (`agent-relay doctor`), as the daemon last ran it, with a button to run it again. */
 export default function HealthScreen() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const tr = useT();
   const { query } = useRelay();
   const { errors, health } = useMacHealth();
@@ -94,7 +96,7 @@ export default function HealthScreen() {
     <View style={{ flex: 1, backgroundColor: t.grouped }}>
       <NavBar title={tr('nav.health')} background={t.grouped} />
       <ScrollView
-        contentContainerStyle={styles.page}
+        contentContainerStyle={[styles.page, { paddingBottom: 40 + insets.bottom }]}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => void recheck()} />}
       >
         <View style={[styles.summary, { backgroundColor: t.card }]}>

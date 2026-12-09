@@ -6,6 +6,7 @@ import * as Haptics from 'expo-haptics';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useT, type T } from '../i18n';
 import { useRelay } from '../relay/RelayProvider';
 import { Camera, ClipboardPaste } from 'lucide-react-native';
@@ -21,6 +22,7 @@ function errorText(err: Error, t: T): string {
 
 export default function PairScreen() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const tr = useT();
   const { pairWith, machine, unpairedNotice } = useRelay();
   // agentrelay://pair?d=... (QR opened by the system camera) lands here with `d`.
@@ -93,7 +95,7 @@ export default function PairScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: t.bg }}>
       <NavBar title={tr('nav.pair')} left={router.canGoBack() ? undefined : null} />
-      <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.page, { paddingBottom: 40 + insets.bottom }]} keyboardShouldPersistTaps="handled">
         {unpairedNotice ? (
           <Text style={[styles.error, { color: t.warn, backgroundColor: t.warnSoft }]}>{unpairedNotice}</Text>
         ) : null}
