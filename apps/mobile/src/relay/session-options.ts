@@ -47,12 +47,25 @@ export function useSessionOptions(sessionId: string, enabled: boolean) {
     };
   }, [enabled, online, loaded, query, sessionId, attempt]);
 
+  // The chip shows the choice at once; the Mac's answer then settles it (or puts the old one back).
   const set = useCallback(
     async (key: 'model' | 'effort' | 'plan', value: string) => {
-      const reply = await query({ type: 'set_session_option', sessionId, key, value });
-      if (reply.type === 'session_options') {
-        setState({ id: sessionId, options: reply.options, fresh: true });
-        writeCached(sessionId, { options: reply.options });
+      let before: SessionOptions | undefined;
+      setState((prev) => {
+        before = prev.options;
+        if (prev.id !== sessionId || !prev.options) return prev;
+        const chosen = key === 'plan' ? { plan: value === 'true' } : { [key]: value };
+        return { ...prev, options: { ...prev.options, ...chosen } };
+      });
+      try {
+        const reply = await query({ type: 'set_session_option', sessionId, key, value });
+        if (reply.type === 'session_options') {
+          setState({ id: sessionId, options: reply.options, fresh: true });
+          writeCached(sessionId, { options: reply.options });
+        }
+      } catch (err) {
+        setState((prev) => (prev.id === sessionId ? { ...prev, ...(before ? { options: before } : {}) } : prev));
+        throw err;
       }
     },
     [query, sessionId],

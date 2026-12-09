@@ -1,6 +1,7 @@
 import { UPLOAD_CHUNK_BYTES } from '@agent-relay/protocol';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { newClientMsgId, useRelay } from './RelayProvider';
+import { newClientMsgId } from './ids';
+import type { useRelay } from './RelayProvider';
 
 /** Long edge of images the phone sends (the agent gets plenty of detail; the upload stays small). */
 const SEND_EDGE = 1600;

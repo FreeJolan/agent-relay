@@ -6,17 +6,25 @@ import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, Vi
 import { KeyboardAvoidingView, KeyboardController } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { artifactRelativePath } from '../../artifact-path';
-import { Composer } from '../../components/Composer';
+import { Composer, type ComposerHandle } from '../../components/Composer';
 import { MarkdownLinkContext, MarkdownSessionContext } from '../../components/Markdown';
 import { PendingCard } from '../../components/PendingCard';
 import { ActionSheet, Sheet } from '../../components/Sheet';
 import { StatusDot } from '../../components/SessionRow';
 import { useToast } from '../../components/Toast';
-import { previousTodoLists, TranscriptContext, TranscriptRow, TranscriptSkeleton, type TranscriptInfo } from '../../components/Transcript';
+import {
+  OutgoingActionsContext,
+  previousTodoLists,
+  TranscriptContext,
+  TranscriptRow,
+  TranscriptSkeleton,
+  type OutgoingActions,
+  type TranscriptInfo,
+} from '../../components/Transcript';
 import { Button, IconButton, NavBar, StateView } from '../../components/ui';
 import { agentName, statusLabel } from '../../format';
 import { useT } from '../../i18n';
-import { useHistory, useNow, useRelay, useSession } from '../../relay/RelayProvider';
+import { useHistory, useNow, useOutgoing, useRelay, useSession } from '../../relay/RelayProvider';
 import { writeCached } from '../../relay/history-cache';
 import { useSessionOptions } from '../../relay/session-options';
 import { radius, space, type, useTheme } from '../../theme';
@@ -27,9 +35,11 @@ export default function SessionScreen() {
   const tr = useT();
   const toast = useToast();
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { watch, connection, loadOlder, readSession, store } = useRelay();
+  const { watch, connection, loadOlder, readSession, store, retryMessage, takeBackMessage, discardMessage } = useRelay();
   const session = useSession(id);
   const history = useHistory(id);
+  const outgoing = useOutgoing(id);
+  const composerRef = useRef<ComposerHandle>(null);
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<Row>>(null);
   const [menu, setMenu] = useState(false);
@@ -110,7 +120,24 @@ export default function SessionScreen() {
       : session && (session.pending || session.status === 'waiting_answer' || session.status === 'needs_approval' || session.status === 'waiting_desktop')
         ? 'waiting'
         : false;
+  // A message now waits for the agent: it is at work or waiting on someone, or one just sent is on its
+  // way (that one starts the turn).
+  const busy = live !== false || outgoing.some((m) => m.state !== 'failed');
   const events = history?.events;
+  const outgoingActions: OutgoingActions = useMemo(
+    () => ({
+      retry: retryMessage,
+      edit: (messageId) => {
+        // Only with the message box on screen to take it.
+        const composer = composerRef.current;
+        if (!composer) return;
+        const draft = takeBackMessage(messageId);
+        if (draft) composer.restore(draft);
+      },
+      discard: discardMessage,
+    }),
+    [retryMessage, takeBackMessage, discardMessage],
+  );
   const info: TranscriptInfo = useMemo(
     () => ({
       sessionId: id,
@@ -121,7 +148,7 @@ export default function SessionScreen() {
     [id, session, events],
   );
   // Newest at the bottom; an inverted list keeps the view pinned there as rows arrive.
-  const allRows = useMemo(() => buildRows(events ?? [], live, open).reverse(), [events, live, open]);
+  const allRows = useMemo(() => buildRows(events ?? [], live, open, outgoing).reverse(), [events, live, open, outgoing]);
 
   // While you read older messages of a running session, newer rows are held back: inserting them at
   // the bottom would push what you are reading up the screen. They show up once you are back at the
@@ -134,7 +161,8 @@ export default function SessionScreen() {
   const newCount = frozenAt > 0 ? frozenAt : 0;
   const newestKey = useRef<string | undefined>(undefined);
   useEffect(() => {
-    newestKey.current = rows[0]?.key;
+    // Not a message still on its way: its row gives way to the real one, and the hold would end with it.
+    newestKey.current = rows.find((row) => !row.key.startsWith('out-'))?.key;
   });
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const y = e.nativeEvent.contentOffset.y; // 0 = the newest row (inverted list)
@@ -179,11 +207,12 @@ export default function SessionScreen() {
       />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         <TranscriptContext.Provider value={info}>
+          <OutgoingActionsContext.Provider value={outgoingActions}>
           <MarkdownSessionContext.Provider value={id}>
             <MarkdownLinkContext.Provider value={openLink}>
               {session?.noHistory ? (
                 <StateView body={tr('session.noHistory')} />
-              ) : !history ? (
+              ) : !history && !outgoing.length ? (
                 connection.status === 'online' || connection.status === 'connecting' ? (
                   <TranscriptSkeleton />
                 ) : (
@@ -206,7 +235,7 @@ export default function SessionScreen() {
                     onEndReachedThreshold={0.4}
                     ListEmptyComponent={<StateView body={tr('session.empty')} />}
                     ListFooterComponent={
-                      history.hasMore ? (
+                      !history ? undefined : history.hasMore ? (
                         <View style={styles.older}>
                           {loadingOlder ? (
                             <ActivityIndicator />
@@ -242,13 +271,23 @@ export default function SessionScreen() {
               )}
             </MarkdownLinkContext.Provider>
           </MarkdownSessionContext.Provider>
+          </OutgoingActionsContext.Provider>
         </TranscriptContext.Provider>
         {session?.pending ? <PendingCard key={session.pending.id} session={session} pending={session.pending} /> : null}
         {session && !session.pending && session.status === 'waiting_answer' ? (
           <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.desktopOnly')}</Text>
         ) : null}
         {session?.canSend ? (
-          <Composer session={session} bottomInset={insets.bottom} options={options} optionsPending={optionsPending} setOption={setOption} />
+          <Composer
+            ref={composerRef}
+            session={session}
+            busy={busy}
+            bottomInset={insets.bottom}
+            options={options}
+            optionsPending={optionsPending}
+            setOption={setOption}
+            onSent={jumpToNewest}
+          />
         ) : (
           <View style={[styles.readOnly, { borderColor: t.line, paddingBottom: space.md + insets.bottom }]}>
             <Text style={[type.small, { color: t.muted, textAlign: 'center' }]}>
@@ -314,9 +353,13 @@ export default function SessionScreen() {
             onPress={() => {
               const name = renaming?.trim() ?? '';
               setRenaming(null);
-              void act({ type: 'rename_session', sessionId: id, name }).then((r) =>
-                r.ok ? toast(tr('session.renamed')) : toast(r.error ?? tr('composer.sendFailed'), 'error'),
-              );
+              // The new name shows at once; the old one comes back if the Mac refuses.
+              store.setLocal(id, { title: name }, 20_000);
+              void act({ type: 'rename_session', sessionId: id, name }).then((r) => {
+                if (r.ok) return;
+                store.dropLocal(id, 'title');
+                toast(r.error ?? tr('composer.sendFailed'), 'error');
+              });
             }}
           />
         </View>

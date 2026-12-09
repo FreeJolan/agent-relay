@@ -39,6 +39,7 @@ phone app ──WebSocket──▶ relay (Vercel Function) ──REST/SSE──�
 
 - **Always:** one SSE subscription with a self-published heartbeat every 2 idle minutes (so a silently dead stream is noticed), and `caffeinate -i` so the Mac does not idle-sleep (a closed lid still sleeps unless the Mac is on power with an external display).
 - **While a phone is online** (said `hello`, heartbeat within 60 s, relay connection open): checks every 3 s and re-lists a source only when its files changed (Orca at most every 5 s) or its list is a minute old; pushes list diffs; pushes the open session's history when its transcript changes (at most every 4 s).
+- **Right after the phone sends a message or stops a turn:** re-lists at 0.4, 1.5 and 4 s and checks the open session's transcript every 0.6 s for 20 s, pushing the first few changes at once. Sends are idempotent per `clientMsgId`, but only a delivered send is remembered: retrying a failed one tries again.
 - **With no phone online** it publishes nothing; every 4 minutes it checks the sources' files and re-lists only a source whose files changed, so a fresh snapshot is ready the moment the app opens.
 - **Self-check:** the Orca, Antigravity and Codex checks of `agent-relay doctor` run 20 s after start, on `hello` when the last run is over 10 minutes old, and every 10 minutes while a phone is online. Problems show above the session list on the phone; Settings → Mac self-check shows the whole report.
 - **Language:** the phone sends its language in `hello`; health checks and errors are rendered in it.

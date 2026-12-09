@@ -24,6 +24,8 @@ export interface SendResult {
   /** 'user': recorded as the user's own message. 'system': delivered as a system note. */
   delivery?: 'user' | 'system';
   error?: Text;
+  /** Failed by timing out: the agent may have the message all the same. */
+  uncertain?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -40,6 +42,7 @@ export async function sendToOrca(orcaSessionId: string, text: string, now: boole
   } catch (err) {
     // The CLI exits non-zero with JSON on stdout for refusals.
     stdout = (err as { stdout?: string }).stdout ?? '';
+    if ((err as { killed?: boolean }).killed) return { ok: false, error: m('error.orcaTimeout'), uncertain: true };
     if (!stdout) return { ok: false, error: err instanceof Error ? err.message.slice(0, 300) : String(err) };
   }
   try {
@@ -115,10 +118,23 @@ async function sendAsSystemMessage(conversationId: string, text: string): Promis
       env: agentapiEnv(hub),
     });
     const body = JSON.parse(stdout) as { error?: string };
-    return body.error ? { ok: false, error: body.error } : { ok: true, delivery: 'system' };
+    return body.error ? { ok: false, error: agentapiError(body.error) } : { ok: true, delivery: 'system' };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message.slice(0, 300) : String(err) };
+    // agentapi exits non-zero with its JSON on stdout; the exec error itself only repeats the command line.
+    const stdout = (err as { stdout?: string }).stdout ?? '';
+    try {
+      const body = JSON.parse(stdout) as { error?: string };
+      if (body.error) return { ok: false, error: agentapiError(body.error) };
+    } catch {
+      // not JSON
+    }
+    return { ok: false, error: err instanceof Error ? (err.message.split('\n').at(-1) || err.message).slice(0, 300) : String(err) };
   }
+}
+
+/** A gRPC error from agentapi; Antigravity's language server not answering means it was closed. */
+function agentapiError(error: string): Text {
+  return /connection refused|code = Unavailable/i.test(error) ? m('error.agNotRunning') : error.slice(0, 300);
 }
 
 /**

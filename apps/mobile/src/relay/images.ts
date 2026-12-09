@@ -63,6 +63,11 @@ export function loadImage(query: Query, sessionId: string, ref: ImageRef): Promi
   return pending;
 }
 
+/** An image the phone has already (one it sent), so it shows without asking the Mac. */
+export function seedImage(sessionId: string, ref: ImageRef, image: LoadedImage): void {
+  remember(imageKey(sessionId, ref), image);
+}
+
 export function cachedImage(sessionId: string, ref: ImageRef): LoadedImage | undefined {
   return cache.get(imageKey(sessionId, ref));
 }

@@ -13,19 +13,12 @@ import { UpdateBanner } from '../components/UpdateSection';
 import { IconButton, NavBar, SectionHeader, StateView } from '../components/ui';
 import { useT } from '../i18n';
 import { useNow, useRelay, useSessions } from '../relay/RelayProvider';
+import { daemonAtLeast } from '../relay/versions';
 import { nextOrder, toSections } from '../session-order';
 import { radius, space, type, useTheme } from '../theme';
 
 type Filter = 'all' | 'unread' | SessionSource;
 const SOURCE_NAME: Record<SessionSource, string> = { orca: 'Orca', antigravity: 'Antigravity', codex: 'Codex' };
-
-/** True when `version` (x.y.z) is at least `min`. */
-function daemonAtLeast(version: string | undefined, min: string): boolean {
-  if (!version) return false;
-  const [a, b] = [version, min].map((v) => v.split('.').map((n) => Number.parseInt(n, 10) || 0));
-  for (let i = 0; i < 3; i++) if ((a![i] ?? 0) !== (b![i] ?? 0)) return (a![i] ?? 0) > (b![i] ?? 0);
-  return true;
-}
 
 export default function SessionsScreen() {
   const t = useTheme();
@@ -83,10 +76,15 @@ export default function SessionsScreen() {
   const hasSnapshot = store.rev >= 0;
   // Marking read / unread needs a 0.9 daemon (older ones don't know `mark_read`).
   const markable = daemonAtLeast(store.machine?.daemonVersion, '0.9.0');
-  const markRead = (session: Session, read: boolean) =>
+  // The dot changes at once; it comes back if the Mac refuses.
+  const markRead = (session: Session, read: boolean) => {
+    store.setLocal(session.id, { unread: !read });
     void act({ type: 'mark_read', sessionId: session.id, read }).then((r) => {
-      if (!r.ok) toast(r.error ?? tr('sessions.markFailed'), 'error');
+      if (r.ok) return;
+      store.dropLocal(session.id, 'unread');
+      toast(r.error ?? tr('sessions.markFailed'), 'error');
     });
+  };
   const title = store.machine?.machineName ?? machine.machineName;
   const searching = search.trim().length > 0;
 

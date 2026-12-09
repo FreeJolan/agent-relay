@@ -13,7 +13,9 @@ import {
   Circle,
   CircleCheck,
   CircleDot,
+  CircleExclamationPoint,
   ClipboardList,
+  Clock,
   Copy,
   Eye,
   FileDiff,
@@ -46,12 +48,13 @@ import {
   todoChanges,
   toolCategory,
   type ChangedFile,
+  type OutgoingState,
   type Row,
   type RunItem,
   type ToolCategory,
 } from '../transcript';
 import { artifactRelativePath } from '../artifact-path';
-import { ImageStrip } from './Images';
+import { ImageStrip, LocalImageStrip } from './Images';
 import { Markdown } from './Markdown';
 import { useToast } from './Toast';
 
@@ -66,6 +69,16 @@ export interface TranscriptInfo {
 }
 
 export const TranscriptContext = createContext<TranscriptInfo>({ sessionId: '', agent: '', previousTodos: new Map() });
+
+/** What can be done with a message the phone failed to send. */
+export interface OutgoingActions {
+  retry(id: string): void;
+  /** Back into the message box, to change it. */
+  edit(id: string): void;
+  discard(id: string): void;
+}
+
+export const OutgoingActionsContext = createContext<OutgoingActions | null>(null);
 
 const ICON: Record<ToolCategory, LucideIcon> = {
   read: Eye,
@@ -413,18 +426,85 @@ function RunBlock({ items, live, images }: { items: RunItem[]; live: boolean; im
   );
 }
 
-function UserBubble({ text, images }: { text?: string; images?: EventImage[] }) {
+/** Under a message the phone sent that history does not show yet: sending, queued, or failed (with what to do). */
+function OutgoingStatus({ outgoing }: { outgoing: OutgoingState }) {
+  const t = useTheme();
+  const tr = useT();
+  const actions = useContext(OutgoingActionsContext);
+  if (outgoing.state === 'failed') {
+    return (
+      <View style={styles.outStatus} accessibilityLiveRegion="polite">
+        <View style={styles.outLine}>
+          <CircleExclamationPoint size={13} color={t.bad} />
+          <Text style={[type.meta, { color: t.bad, flexShrink: 1 }]} numberOfLines={3}>
+            {outgoing.error ?? tr('composer.sendFailed')}
+          </Text>
+        </View>
+        {actions ? (
+          <View style={[styles.outLine, styles.outActions]}>
+            {(
+              [
+                ['retry', tr('common.retry')],
+                ['edit', tr('outgoing.edit')],
+                ['discard', tr('outgoing.discard')],
+              ] as const
+            ).map(([action, label]) => (
+              <Pressable
+                key={action}
+                onPress={() => {
+                  haptic.select();
+                  actions[action](outgoing.id);
+                }}
+                hitSlop={8}
+                accessibilityRole="button"
+              >
+                <Text style={[type.meta, { color: action === 'discard' ? t.muted : t.accent, fontWeight: '600' }]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+  const label =
+    outgoing.state === 'sending'
+      ? outgoing.progress !== undefined && outgoing.progress < 1
+        ? tr('outgoing.uploading', { percent: Math.round(outgoing.progress * 100) })
+        : tr('outgoing.sending')
+      : outgoing.delivery === 'system'
+        ? tr('outgoing.system')
+        : outgoing.placement === 'queued'
+          ? tr('outgoing.queued')
+          : outgoing.placement === 'steer'
+            ? tr('outgoing.steered')
+            : undefined;
+  if (!label) return null;
+  return (
+    <View style={[styles.outStatus, styles.outLine]} accessibilityLiveRegion="polite">
+      {outgoing.state === 'sending' ? <ActivityIndicator size="small" style={styles.outSpinner} /> : <Clock size={12} color={t.muted} />}
+      <Text style={[type.meta, { color: t.muted }]}>{label}</Text>
+    </View>
+  );
+}
+
+function UserBubble({ text, images, outgoing, localImages }: { text?: string; images?: EventImage[]; outgoing?: OutgoingState; localImages?: { uri: string; width: number; height: number }[] }) {
   const t = useTheme();
   const tr = useT();
   const toast = useToast();
   const { sessionId } = useContext(TranscriptContext);
   // "[Image #1]" placeholders mean nothing next to the images themselves.
-  const shown = images?.length ? text?.replace(/\s*\[Image #\d+\]/g, '').trim() : text;
+  const shown = images?.length || localImages?.length ? text?.replace(/\s*\[Image #\d+\]/g, '').trim() : text;
   const long = Boolean(shown && (shown.length > USER_FOLD_CHARS || shown.split('\n').length > USER_FOLD_LINES));
   const [all, setAll] = useState(false);
+  // Not with the agent yet (or waiting behind the running turn): drawn lighter.
+  const waiting = outgoing && outgoing.state !== 'failed' && (outgoing.state === 'sending' || outgoing.placement !== 'turn');
   return (
     <View style={styles.userWrap}>
-      {images?.length ? (
+      {localImages?.length ? (
+        <View style={{ alignItems: 'flex-end', marginBottom: shown ? space.sm : 0, opacity: waiting ? 0.6 : 1 }}>
+          <LocalImageStrip images={localImages} max={200} {...(outgoing?.state === 'sending' && outgoing.progress !== undefined ? { progress: outgoing.progress } : {})} />
+        </View>
+      ) : images?.length ? (
         <View style={{ alignItems: 'flex-end', marginBottom: shown ? space.sm : 0 }}>
           <ImageStrip sessionId={sessionId} images={images} max={200} />
         </View>
@@ -436,7 +516,11 @@ function UserBubble({ text, images }: { text?: string; images?: EventImage[] }) 
             await Clipboard.setStringAsync(shown);
             toast(tr('chat.copied'));
           }}
-          style={[styles.userBubble, { backgroundColor: t.userBubble, borderColor: t.userBorder }]}
+          style={[
+            styles.userBubble,
+            { backgroundColor: t.userBubble, borderColor: outgoing?.state === 'failed' ? t.bad : t.userBorder },
+            waiting ? { opacity: 0.6 } : null,
+          ]}
         >
           <Text selectable style={[type.chat, { color: t.userText }]} numberOfLines={long && !all ? USER_FOLD_LINES : undefined}>
             {shown}
@@ -448,6 +532,7 @@ function UserBubble({ text, images }: { text?: string; images?: EventImage[] }) 
           ) : null}
         </Pressable>
       ) : null}
+      {outgoing ? <OutgoingStatus outgoing={outgoing} /> : null}
     </View>
   );
 }
@@ -676,7 +761,7 @@ export const TranscriptRow = memo(function TranscriptRow({ row, onToggleTurn }: 
   const t = useTheme();
   switch (row.type) {
     case 'user':
-      return <UserBubble text={row.text} images={row.images} />;
+      return <UserBubble text={row.text} images={row.images} outgoing={row.outgoing} localImages={row.localImages} />;
     case 'turn':
       return <TurnBar row={row} onToggle={onToggleTurn} />;
     case 'prose':
@@ -790,6 +875,10 @@ const styles = StyleSheet.create({
   task: { flexDirection: 'row', gap: space.sm, alignItems: 'flex-start' },
   thinkingBody: { marginLeft: 24, marginBottom: space.sm },
   userWrap: { alignItems: 'flex-end', paddingHorizontal: space.lg, paddingTop: space.lg, paddingBottom: space.xs },
+  outStatus: { marginTop: 6, gap: 6, alignItems: 'flex-end', maxWidth: '88%' },
+  outLine: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  outActions: { gap: space.lg },
+  outSpinner: { transform: [{ scale: 0.7 }], width: 14, height: 14 },
   userBubble: { maxWidth: '88%', borderRadius: radius.card, borderWidth: StyleSheet.hairlineWidth, paddingHorizontal: 14, paddingVertical: 9, borderCurve: 'continuous' },
   turnBar: {
     flexDirection: 'row',
