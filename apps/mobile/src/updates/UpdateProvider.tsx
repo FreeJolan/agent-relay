@@ -3,8 +3,9 @@ import { Directory, File, Paths } from 'expo-file-system';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
+import { loadMachine } from '../relay/storage';
 import { downloadInPieces } from './download';
-import { availableUpdate, CHECK_INTERVAL_MS, parseManifest, type ReleaseManifest } from './manifest';
+import { availableUpdate, CHECK_INTERVAL_MS, parseManifest, updatedFrom, type ReleaseManifest } from './manifest';
 
 /** Where releases are announced; forks set AGENT_RELAY_UPDATE_URL at build time (app.config.ts). */
 const UPDATE_URL: string | undefined = Constants.expoConfig?.extra?.updateUrl;
@@ -24,17 +25,28 @@ export type UpdateState =
   | { phase: 'downloading'; release: ReleaseManifest; progress: number | null }
   | { phase: 'failed'; error: UpdateError; message: string; release?: ReleaseManifest };
 
+export type ChangelogState = { phase: 'idle' | 'loading' } | { phase: 'failed'; message: string };
+
 interface UpdateValue {
   /** False on the web and in builds without an update URL. */
   supported: boolean;
   currentVersion: string;
   state: UpdateState;
+  /** The newest manifest fetched (by a check or for the changelog), with the release notes. */
+  manifest: ReleaseManifest | null;
+  changelog: ChangelogState;
+  /** Fetches the manifest for the changelog without touching the update state. */
+  loadChangelog(): void;
   /** The release the home screen may point at, until the user dismisses it. */
   banner: ReleaseManifest | null;
+  /** After an update: the version that ran before (0.0.0 when unknown), until seen. */
+  whatsNew: string | null;
   check(): void;
   /** Android: download and open the installer. iOS: open TestFlight or the App Store. */
   install(): void;
   dismissBanner(): void;
+  /** The user saw (or dismissed) what's new in this version. */
+  dismissWhatsNew(): void;
 }
 
 const UpdateContext = createContext<UpdateValue | null>(null);
@@ -57,13 +69,72 @@ function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/** The version that ran last, kept in the app's documents (gone on uninstall, unlike the Keychain). */
+const lastVersionFile = () => new File(Paths.document, 'last-version.txt');
+
+function readLastVersion(): string | null {
+  try {
+    const file = lastVersionFile();
+    return file.exists ? file.textSync().trim() || null : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastVersion(version: string): void {
+  try {
+    const file = lastVersionFile();
+    if (!file.exists) file.create();
+    void file.write(version).catch(() => {});
+  } catch {
+    // Not worth bothering anyone: at worst "what's new" shows again.
+  }
+}
+
 /** Checks for a newer release on launch, when the app comes back after a while, and on demand. */
 export function UpdateProvider({ children }: { children: ReactNode }) {
   const supported = PLATFORM !== null && !!UPDATE_URL && !__DEV__;
   const [state, setState] = useState<UpdateState>({ phase: 'idle' });
+  const [manifest, setManifest] = useState<ReleaseManifest | null>(null);
+  const [changelog, setChangelog] = useState<ChangelogState>({ phase: 'idle' });
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [whatsNew, setWhatsNew] = useState<string | null>(null);
   const lastCheck = useRef(0);
   const busy = useRef(false);
+
+  // After an update, offer what's new once. 0.8.0 and older recorded no version: a paired app with
+  // none recorded was updated, an unpaired one is a new install.
+  useEffect(() => {
+    if (!PLATFORM) return;
+    let alive = true;
+    const last = readLastVersion();
+    if (last === CURRENT_VERSION) return;
+    void (last === null ? loadMachine().then((machine) => machine !== null) : Promise.resolve(true)).then((paired) => {
+      if (!alive) return;
+      const from = updatedFrom(last, CURRENT_VERSION, paired);
+      if (from) setWhatsNew(from);
+      else saveLastVersion(CURRENT_VERSION);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const dismissWhatsNew = useCallback(() => {
+    setWhatsNew(null);
+    saveLastVersion(CURRENT_VERSION);
+  }, []);
+
+  const loadChangelog = useCallback(() => {
+    if (!UPDATE_URL) return setChangelog({ phase: 'failed', message: 'no update URL' });
+    setChangelog({ phase: 'loading' });
+    fetchManifest(UPDATE_URL)
+      .then((next) => {
+        setManifest(next);
+        setChangelog({ phase: 'idle' });
+      })
+      .catch((err: unknown) => setChangelog({ phase: 'failed', message: messageOf(err) }));
+  }, []);
 
   const check = useCallback(() => {
     if (!supported || !UPDATE_URL || !PLATFORM || busy.current) return;
@@ -72,6 +143,7 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
     setState({ phase: 'checking' });
     fetchManifest(UPDATE_URL)
       .then((manifest) => {
+        setManifest(manifest);
         const release = availableUpdate(manifest, PLATFORM, CURRENT_VERSION);
         const checkedAt = Date.now();
         setState(release ? { phase: 'available', release, checkedAt } : { phase: 'current', checkedAt });
@@ -165,8 +237,21 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
   }, [state]);
 
   const value = useMemo(
-    () => ({ supported, currentVersion: CURRENT_VERSION, state, banner, check, install, dismissBanner }),
-    [supported, state, banner, check, install, dismissBanner],
+    () => ({
+      supported,
+      currentVersion: CURRENT_VERSION,
+      state,
+      manifest,
+      changelog,
+      loadChangelog,
+      banner,
+      whatsNew,
+      check,
+      install,
+      dismissBanner,
+      dismissWhatsNew,
+    }),
+    [supported, state, manifest, changelog, loadChangelog, banner, whatsNew, check, install, dismissBanner, dismissWhatsNew],
   );
   return <UpdateContext.Provider value={value}>{children}</UpdateContext.Provider>;
 }

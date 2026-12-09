@@ -41,7 +41,7 @@ You need a Mac with Node.js 22+, a [Vercel](https://vercel.com) account and an [
    npm run agent-relay -- doctor           # checks everything the phone relies on
    ```
 
-3. **Install the app.** Android: download the APK from [agent-relay.site](https://agent-relay.site) or the [latest release](https://github.com/FreeJolan/agent-relay/releases/latest); the app updates itself from then on (Settings → Updates). iOS: there is no public App Store build yet; build it yourself with EAS ([docs/development.md](docs/development.md)).
+3. **Install the app.** Android: download the APK from [agent-relay.site](https://agent-relay.site) or the [latest release](https://github.com/FreeJolan/agent-relay/releases/latest); the app updates itself from then on (Settings → Updates) and shows what changed ([CHANGELOG.md](CHANGELOG.md)). iOS: there is no public App Store build yet; build it yourself with EAS ([docs/development.md](docs/development.md)).
 4. **Pair:** run `npm run agent-relay -- pair` on the Mac and scan the QR code with the app. A code works once, for 10 minutes.
 
 Manage phones with `npm run agent-relay -- devices` and `npm run agent-relay -- revoke <deviceId>`. A revoked phone erases its keys and everything it showed.
