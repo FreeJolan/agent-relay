@@ -3,6 +3,7 @@ import { Redirect, router } from 'expo-router';
 import { Inbox, Search, Settings, SquarePen, WifiOff, X } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ConnectionBanner } from '../components/ConnectionBanner';
 import { MacProblems } from '../components/MacProblems';
 import { SessionRow } from '../components/SessionRow';
@@ -26,6 +27,7 @@ export default function SessionsScreen() {
   const [search, setSearch] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [scrolled, setScrolled] = useState(false);
+  const insets = useSafeAreaInsets();
   // Ranks come from the full list, so filtering or searching never reshuffles the rows. They are
   // derived from the previous ranks whenever the list changes (state, not a ref, so render stays pure).
   const [order, setOrder] = useState(() => nextOrder(null, sessions));
@@ -92,7 +94,7 @@ export default function SessionsScreen() {
         keyboardDismissMode="on-drag"
         onScroll={(e) => setScrolled(e.nativeEvent.contentOffset.y > 44)}
         scrollEventThrottle={64}
-        contentContainerStyle={{ paddingBottom: space.xxl }}
+        contentContainerStyle={{ paddingBottom: space.xxl + insets.bottom }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={t.muted} />}
         ListHeaderComponent={
           <View style={styles.header}>

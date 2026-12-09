@@ -49,7 +49,7 @@ import { problems, renderReport, runDoctor, type HealthReportSpec } from './doct
 import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
-import { ImageCache, toPhoneImage } from './images';
+import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
 import { PendingStore } from './pending';
 import { holdAwake } from './power';
 import { SessionRegistry } from './sessions';
@@ -597,6 +597,20 @@ export class RelayService {
             ? this.registry.adapter<OrcaAdapter>('orca')?.workspacePath(nativeId)
             : this.registry.adapter<CodexAdapter>('codex')?.workspacePath(nativeId);
         if (!root) throw new LocalizedError(m('error.noWorkspace'));
+        // A changed image is more use as the picture than as "binary file".
+        if (IMAGE_FILE.test(path)) {
+          let file: string | undefined;
+          try {
+            file = resolveLinkedImage(path, [root]);
+          } catch {
+            // deleted, or outside the workspace: fall through to the diff
+          }
+          if (file) {
+            const image = await toPhoneImage({ file }, 1080);
+            this.send(deviceId, { type: 'change_text', reqId: request.reqId, sessionId: request.sessionId, path, format: 'image', text: image.dataUrl });
+            return;
+          }
+        }
         const { text, truncated, binary } = await gitFileDiff(root, path);
         const shown = binary ? render(this.localeOf(deviceId), m('changes.binary')) : text;
         this.send(deviceId, { type: 'change_text', reqId: request.reqId, sessionId: request.sessionId, path, format: 'diff', text: shown, ...(truncated ? { truncated: true as const } : {}) });

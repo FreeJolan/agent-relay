@@ -6,8 +6,8 @@ Supported agents:
 
 | Agent | Read | Send / answer / approve | New task | Stop |
 | --- | --- | --- | --- | --- |
-| Claude Code in [Orca](https://github.com/stablyai/orca) chats | ✓ full transcript with tool calls | ✓ | ✓ | soft stop |
-| [Antigravity](https://antigravity.google) desktop | ✓ | ✓ | ✓ | ✓ |
+| Claude Code in [Orca](https://github.com/stablyai/orca) chats | ✓ shown like Orca's desktop chat: tool calls, diffs, reasoning, images | ✓ | ✓ | soft stop |
+| [Antigravity](https://antigravity.google) desktop | ✓ with images and artifacts | ✓ | ✓ | ✓ |
 | Codex desktop | ✓ read-only | | | |
 
 The app is in English and Chinese (it follows the phone's language; you can switch in Settings).

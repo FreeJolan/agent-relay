@@ -51,7 +51,9 @@ describe('transcript rows', () => {
   it('folds a finished turn down to the question, a turn bar and the answer', () => {
     const rows = buildRows(conversation(), false, new Set());
     // A failed tool call is not a failed turn; a turn without prose folds everything.
-    expect(shape(rows)).toEqual(['user', 'turn:done:3', 'prose:answer', 'user', 'turn:done:1']);
+    expect(shape(rows)).toEqual(['user', 'turn:done:3', 'prose:answer', 'files', 'user', 'turn:done:1']);
+    const files = rows.find((r) => r.type === 'files');
+    expect(files?.type === 'files' && files.files).toEqual([{ path: '/r/a.ts', added: 1, removed: 1 }]);
   });
 
   it('opens a turn to show its work in order, with tool runs grouped', () => {
@@ -60,7 +62,7 @@ describe('transcript rows', () => {
     const bar = closed.find((r) => r.type === 'turn')!;
     if (bar.type !== 'turn') throw new Error();
     const rows = buildRows(events, false, new Set([bar.turn]));
-    expect(shape(rows).slice(0, 6)).toEqual(['user', 'turn:done:3:open', 'thinking', 'prose', 'run:3', 'prose:answer']);
+    expect(shape(rows).slice(0, 7)).toEqual(['user', 'turn:done:3:open', 'thinking', 'prose', 'run:3', 'prose:answer', 'files']);
     expect(bar.startedAt).toBe(at(0));
     expect(bar.endedAt).toBe(at(63));
   });

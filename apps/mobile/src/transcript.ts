@@ -37,7 +37,15 @@ export type Row =
   | { type: 'notice'; key: string; notice: 'compacted' | 'interrupted'; text?: string }
   | { type: 'error'; key: string; text: string }
   | { type: 'system'; key: string; text: string }
-  | { type: 'live'; key: string; label: LiveLabel };
+  | { type: 'live'; key: string; label: LiveLabel }
+  /** Files a finished turn changed, with line counts ("2 files changed +12 −3"). */
+  | { type: 'files'; key: string; files: ChangedFile[] };
+
+export interface ChangedFile {
+  path: string;
+  added: number;
+  removed: number;
+}
 
 export type LiveLabel = { kind: 'thinking' } | { kind: 'working' } | { kind: 'waiting' } | { kind: 'tool'; item: RunItem };
 
@@ -297,8 +305,25 @@ export function buildRows(events: SessionEvent[], live: 'running' | 'waiting' | 
       });
     }
     rows.push(...(isOpen ? body : body.filter((row, i) => i === answerIndex || VISIBLE_WHEN_FOLDED.has(row.type))));
+    const files = changedFiles(turn.body.map((b) => b.event));
+    if (files.length) rows.push({ type: 'files', key: `${turn.key}-files`, files });
   });
   return rows;
+}
+
+/** Files the edits of a turn changed (failed edits left out), in order of first change. */
+export function changedFiles(events: SessionEvent[]): ChangedFile[] {
+  const failed = new Set(events.filter((e) => e.kind === 'tool_result' && e.tool?.state === 'error' && e.tool.callId).map((e) => e.tool!.callId!));
+  const files = new Map<string, ChangedFile>();
+  for (const event of events) {
+    const detail = event.kind === 'tool_call' ? event.tool?.detail : undefined;
+    if (detail?.kind !== 'edit' || (event.tool?.callId && failed.has(event.tool.callId))) continue;
+    const file = files.get(detail.path) ?? { path: detail.path, added: 0, removed: 0 };
+    file.added += detail.added;
+    file.removed += detail.removed;
+    files.set(detail.path, file);
+  }
+  return [...files.values()];
 }
 
 /** "1m 3s", "12s", "1h 2m" (no seconds once it is over an hour). */

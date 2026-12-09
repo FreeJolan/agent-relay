@@ -92,7 +92,7 @@ export default function PairScreen() {
 
   return (
     <View style={{ flex: 1, backgroundColor: t.bg }}>
-      <NavBar title={tr('nav.pair')} modal={Platform.OS === 'ios'} left={router.canGoBack() ? undefined : null} />
+      <NavBar title={tr('nav.pair')} left={router.canGoBack() ? undefined : null} />
       <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
         {unpairedNotice ? (
           <Text style={[styles.error, { color: t.warn, backgroundColor: t.warnSoft }]}>{unpairedNotice}</Text>

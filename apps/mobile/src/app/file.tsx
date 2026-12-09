@@ -36,7 +36,14 @@ export default function FileScreen() {
     if (file?.format === 'image') Image.getSize(file.text, (w, h) => h > 0 && setAspect(w / h), () => {});
   }, [file]);
 
-  const lines = useMemo(() => (file?.format === 'diff' || file?.format === 'text' ? file.text.split('\n') : []), [file]);
+  // A diff without git's header lines (diff --git, index, ---, +++): the title already names the file.
+  const lines = useMemo(() => {
+    if (file?.format === 'text') return file.text.split('\n');
+    if (file?.format !== 'diff') return [];
+    const all = file.text.split('\n');
+    const firstHunk = all.findIndex((l) => l.startsWith('@@'));
+    return firstHunk > 0 ? all.slice(firstHunk) : all;
+  }, [file]);
   const title = path.split('/').pop() ?? path;
 
   const header = (

@@ -16,6 +16,7 @@ import {
   ClipboardList,
   Copy,
   Eye,
+  FileDiff,
   Folder,
   Globe,
   ListChecks,
@@ -30,6 +31,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react-native';
+import { router } from 'expo-router';
 import { createContext, memo, useContext, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { haptic } from '../haptics';
@@ -43,10 +45,12 @@ import {
   runCategories,
   todoChanges,
   toolCategory,
+  type ChangedFile,
   type Row,
   type RunItem,
   type ToolCategory,
 } from '../transcript';
+import { artifactRelativePath } from '../artifact-path';
 import { ImageStrip } from './Images';
 import { Markdown } from './Markdown';
 import { useToast } from './Toast';
@@ -55,6 +59,8 @@ export interface TranscriptInfo {
   sessionId: string;
   /** Agent name for labels ("Claude asked"). */
   agent: string;
+  /** Workspace folder name, to show changed files relative to it. */
+  project?: string;
   /** Previous task list for each TodoWrite call (by call event key), to show only what changed. */
   previousTodos: ReadonlyMap<string, { text: string; status: string }[]>;
 }
@@ -582,6 +588,70 @@ function LiveRow({ row }: { row: Extract<Row, { type: 'live' }> }) {
   );
 }
 
+const MAX_FILES = 20;
+
+/** The files a finished turn changed; a tap opens the file's diff (or the artifact). */
+function FilesRow({ files }: { files: ChangedFile[] }) {
+  const t = useTheme();
+  const tr = useT();
+  const { sessionId, project } = useContext(TranscriptContext);
+  const [all, setAll] = useState(false);
+  const added = files.reduce((n, f) => n + f.added, 0);
+  const removed = files.reduce((n, f) => n + f.removed, 0);
+  const shown = all ? files : files.slice(0, MAX_FILES);
+  const conversationId = sessionId.startsWith('antigravity:') ? sessionId.slice('antigravity:'.length) : undefined;
+  const open = (path: string) => {
+    if (conversationId) {
+      const rel = artifactRelativePath(path, conversationId, '');
+      if (rel) router.push({ pathname: '/file', params: { id: sessionId, path: rel } });
+      return;
+    }
+    router.push({ pathname: '/file', params: { id: sessionId, path } });
+  };
+  return (
+    <View style={[styles.files, { borderColor: t.line }]}>
+      <View style={[styles.filesHead, { borderBottomColor: t.line }]}>
+        <FileDiff size={15} color={t.muted} />
+        <Text style={[type.small, { flex: 1, color: t.secondary }]}>{tr('chat.filesChanged', { count: files.length })}</Text>
+        <Text style={[type.meta, { color: t.diffAddText }]}>+{added}</Text>
+        <Text style={[type.meta, { color: t.diffDelText }]}>−{removed}</Text>
+      </View>
+      {shown.map((file) => (
+        <Pressable key={file.path} onPress={() => open(file.path)} style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: t.pressed }]} accessibilityRole="button">
+          <Text style={[type.small, { flex: 1, color: t.text }]} numberOfLines={1}>
+            {basename(file.path)}
+            <Text style={{ color: t.faint }}>{shortDir(file.path, project) ? `  ${shortDir(file.path, project)}` : ''}</Text>
+          </Text>
+          <Text style={[type.meta, { color: t.diffAddText }]}>+{file.added}</Text>
+          <Text style={[type.meta, { color: t.diffDelText }]}>−{file.removed}</Text>
+        </Pressable>
+      ))}
+      {files.length > MAX_FILES && !all ? (
+        <Text style={[type.meta, styles.fileRow, { color: t.accent }]} onPress={() => setAll(true)}>
+          {tr('chat.filesMore', { count: files.length - MAX_FILES })}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+/** The folder of a changed file: relative to the workspace when the path is inside it, else shortened. */
+function shortDir(path: string, project?: string): string {
+  // `project` is "repo · workspace"; the workspace folder is one of those names. Cut at the deepest match.
+  let rel = path.replace(/^\/Users\/[^/]+/, '~');
+  let best = -1;
+  for (const name of (project ?? '').split(' · ').filter(Boolean)) {
+    const marker = `/${name}/`;
+    const at = path.lastIndexOf(marker);
+    if (at > best) {
+      best = at;
+      rel = path.slice(at + marker.length);
+    }
+  }
+  const dir = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '';
+  return dir.length > 32 ? `…${dir.slice(-31)}` : dir;
+}
+
 export const TranscriptRow = memo(function TranscriptRow({ row, onToggleTurn }: { row: Row; onToggleTurn: (turn: string) => void }) {
   const t = useTheme();
   switch (row.type) {
@@ -625,6 +695,8 @@ export const TranscriptRow = memo(function TranscriptRow({ row, onToggleTurn }: 
       );
     case 'live':
       return <LiveRow row={row} />;
+    case 'files':
+      return <FilesRow files={row.files} />;
   }
 });
 
@@ -674,4 +746,7 @@ const styles = StyleSheet.create({
   noticeRule: { flex: 1, height: StyleSheet.hairlineWidth },
   errorBox: { flexDirection: 'row', gap: space.sm, marginHorizontal: space.lg, marginVertical: space.xs, padding: space.md, borderRadius: radius.control },
   system: { paddingHorizontal: space.lg, paddingVertical: space.xs },
+  files: { marginHorizontal: space.lg, marginTop: space.xs, marginBottom: space.sm, borderWidth: StyleSheet.hairlineWidth, borderRadius: radius.control, overflow: 'hidden' },
+  filesHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: 9, borderBottomWidth: StyleSheet.hairlineWidth },
+  fileRow: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: 9 },
 });

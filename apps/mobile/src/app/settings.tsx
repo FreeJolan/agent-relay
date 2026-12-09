@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Languages, Laptop, LogOut, QrCode, Stethoscope } from 'lucide-react-native';
 import { useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ActionSheet } from '../components/Sheet';
 import { UpdateSection } from '../components/UpdateSection';
 import { Group, GroupRow, NavBar, SectionHeader } from '../components/ui';
@@ -46,6 +47,7 @@ export default function SettingsScreen() {
   const { machine, connection, store, unpair } = useRelay();
   const now = useNow(5_000);
   const [languages, setLanguages] = useState(false);
+  const insets = useSafeAreaInsets();
 
   const confirmUnpair = () => {
     // The root layout then moves to the pairing screen.
@@ -63,7 +65,7 @@ export default function SettingsScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: t.grouped }}>
       <NavBar title={tr('nav.settings')} background={t.grouped} />
-      <ScrollView contentContainerStyle={styles.page}>
+      <ScrollView contentContainerStyle={[styles.page, { paddingBottom: 48 + insets.bottom }]}>
         <Group>
           <GroupRow
             icon={Laptop}
@@ -107,7 +109,7 @@ export default function SettingsScreen() {
           />
           <Detail label={tr('settings.pairedAt')} value={machine ? new Date(machine.pairedAt).toLocaleString(tr('meta.dateLocale')) : '—'} />
           <Detail label={tr('settings.deviceId')} value={machine?.deviceId ?? '—'} />
-          <Detail label="Machine ID" value={machine?.machineId ?? '—'} />
+          <Detail label={tr('settings.machineId')} value={machine?.machineId ?? '—'} />
           <Detail label={tr('settings.relayUrl')} value={machine?.url ?? '—'} />
         </Group>
       </ScrollView>

@@ -36,7 +36,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'agent.orcaTerminal': '{agent} · Orca 终端',
 
   // Sessions list
-  'sessions.new': '新建',
   'sessions.filter.all': '全部',
   'sessions.search': '搜索会话',
   'sessions.noMatches': '没有匹配的会话',
@@ -46,7 +45,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'sessions.section.running': '运行中',
   'sessions.section.recent': '最近',
   'sessionRow.a11y': '{title}，{status}',
-  'sessionRow.question': '问：{questions}',
   'sessionRow.plan': '请求批准计划',
   'sessionRow.tool': '请求使用 {tool}：{summary}',
 
@@ -80,20 +78,14 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'health.note': '电脑在后台定期自检（手机在线时每 10 分钟一次）。在电脑上运行 npm run agent-relay -- doctor 可以看到更完整的结果，包括网络和守护进程。',
 
   // Settings
-  'settings.section.connection': '连接',
-  'settings.section.mac': '电脑',
-  'settings.section.phone': '本机',
-  'settings.status': '状态',
   'settings.status.online': '在线',
   'settings.status.connecting': '正在连接',
   'settings.status.waitingMac': '电脑没有响应',
   'settings.status.notPaired': '需要重新配对',
   'settings.status.stopped': '已暂停',
   'settings.lastMacMessage': '最后收到电脑消息',
-  'settings.rtt': '往返延迟',
   'settings.relayRegion': '中转区域',
   'settings.sessions': '会话数',
-  'settings.name': '名称',
   'settings.daemonVersion': '守护进程版本',
   'settings.clockOffset': '时钟差',
   'settings.seconds': '{count} 秒',
@@ -160,7 +152,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'new.offline': '连上电脑后才能新建任务',
   'new.terminalNote': '不支持聊天模式的 agent 会在 Orca 终端里启动，之后在手机上只能查看。',
   'new.workspace': '工作区',
-  'new.workspaceSelected': '工作区：{name}',
   'new.searchWorkspaces': '搜索工作区 / 仓库 / 分支',
   'new.noWorkspaces': '没有匹配的工作区',
   'new.antigravityNote': '在 Antigravity 桌面端新建一个对话，第一条消息就是下面写的内容。',
@@ -185,8 +176,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'changes.kind.screenshot': '截图',
   'changes.kind.image': '图片',
   'file.truncated': '内容太长，只显示了前 200 KB',
-  'file.imageUnavailable.title': '打不开这张图',
-  'file.imageUnavailable.message': '图片不在这个对话的产物目录里。',
   'file.noWrap': '不换行',
   'file.wrap': '自动换行',
 
@@ -197,7 +186,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'session.loadOlder': '加载更早的记录',
   'session.start': '已经到最早的记录',
   'session.showingRecent': '显示最近 {count} 条记录',
-  'session.newMessages': '↓ {count} 条新消息',
   'session.desktopOnly': 'Agent 在电脑上等你回答，这个问题只能在电脑上处理（守护进程的 hook 没接住它）。',
   'session.readOnly.codex': 'Codex 桌面版的会话在手机上只能查看',
   'session.readOnly.terminal': 'Orca 终端里的 agent 不能从手机发消息，只能查看',
@@ -205,19 +193,11 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'session.notListed': '电脑的会话列表里还没有这个会话，出现后会显示在这里',
 
   // History
-  'history.noContent': '(无内容)',
-  'history.date': '{month}月{day}日 {time}',
-  'history.tools': '{count} 次工具调用',
-  'history.toolsNamed': '{count} 次工具调用：{names}',
-  'history.toolsFailed': '（{count} 次失败）',
-  'history.toolsSeparator': '、',
-  'history.toolState': '（{state}）',
 
   // Markdown
   'markdown.image': '图片',
   'markdown.imagePlain': '[图片]',
   'markdown.imageLabel': '[图片：{label}]',
-  'markdown.viewImage': '[查看图片：{label}]',
 
   // Composer
   'composer.stopped': '已停止当前这一轮',
@@ -227,24 +207,19 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'composer.stopHard': '和桌面上的停止按钮一样，立即中断当前这一轮；它已经在后台启动的命令不受影响。',
   'composer.stopSoft': 'Orca 没有直接取消的命令，会发一条“立即停止”的插话，agent 通常在当前步骤结束后停下。',
   'composer.stop': '停止',
-  'composer.stopButton': '■ 停止',
-  'composer.stopping': '停止中…',
   'composer.sentSystem': '已发送（Antigravity 会把它显示为系统消息）',
   'composer.steered': '已插话，agent 会在当前这一轮里看到',
   'composer.queued': '已发送，排在当前这一轮之后',
-  'composer.sent': '已发送',
   'composer.sendFailed': '发送失败',
   'composer.queue': '排队发送',
   'composer.steer': '立即插话',
   'composer.placeholder': '发给 {agent}…',
   'composer.offline': '连上电脑后才能发送',
   'composer.input': '消息内容',
-  'composer.retrySend': '重试发送',
   'composer.send': '发送',
 
   // Pending question / approval
   'pending.failed': '没有成功',
-  'pending.question': 'Agent 在等你回答',
   'pending.heldForPhone': '这个问题先交给手机回答，电脑上暂时看不到；有人回到电脑前会自动转到电脑上。',
   'pending.multiSelect': '可多选',
   'pending.other': '其他…',
@@ -253,7 +228,6 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'pending.planTitle': 'Agent 想按这个计划执行',
   'pending.toolTitle': 'Agent 请求使用 {tool}',
   'pending.rejectPlaceholder': '告诉 agent 为什么拒绝 / 要怎么改（可选）',
-  'pending.reject': '拒绝',
   'pending.confirmReject': '确认拒绝',
   'pending.approvePlan': '批准计划',
   'pending.allow': '允许',
@@ -319,6 +293,8 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'chat.showFullMessage': '展开全文',
   'chat.outputTruncated': '只有输出的开头传到了手机。',
   'chat.copied': '已复制',
+  'chat.filesChanged': '改动了 {count} 个文件',
+  'chat.filesMore': '再显示 {count} 个',
 
   // Images
   'images.image': '图片',
@@ -342,6 +318,7 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'settings.section.general': '通用',
   'settings.section.pairing': '配对',
   'settings.section.details': '详细信息',
+  'settings.machineId': '电脑 ID',
   'new.loadFailed': '没能读取可以新建任务的位置',
   'new.agent': 'Agent',
   'new.pickWorkspace': '选择工作区',

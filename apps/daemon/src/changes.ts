@@ -12,7 +12,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
 import type { SessionChanges } from '@agent-relay/protocol';
 import { LocalizedError, m, type Text } from './i18n';
@@ -116,9 +116,11 @@ async function readCapped(path: string): Promise<{ text: string; truncated: bool
 }
 
 /** `binary`: the file is not text (the service shows a label instead of `text`). */
-export async function gitFileDiff(workspacePath: string, path: string): Promise<{ text: string; truncated: boolean; binary?: true }> {
+export async function gitFileDiff(workspacePath: string, requested: string): Promise<{ text: string; truncated: boolean; binary?: true }> {
   const changes = await gitChanges(workspacePath);
   if (changes.kind !== 'git') throw new LocalizedError(m('changes.none'));
+  // The conversation names files by absolute path ("Edited /repo/src/a.ts"); git lists them relative.
+  const path = isAbsolute(requested) && requested.startsWith(changes.root + sep) ? relative(changes.root, requested) : requested;
   const file = changes.files.find((f) => f.path === path);
   if (!file) throw new LocalizedError(m('changes.fileNotChanged'));
   if (file.status === 'untracked') {

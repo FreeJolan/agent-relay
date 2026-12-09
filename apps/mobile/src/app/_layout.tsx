@@ -29,7 +29,7 @@ function AppStack() {
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: t.bg } }}>
       <Stack.Screen name="index" options={{ contentStyle: { backgroundColor: t.grouped } }} />
       <Stack.Screen name="session/[id]" />
-      <Stack.Screen name="pair" options={{ presentation: 'modal' }} />
+      <Stack.Screen name="pair" />
       <Stack.Screen name="settings" options={{ contentStyle: { backgroundColor: t.grouped } }} />
       <Stack.Screen name="health" options={{ contentStyle: { backgroundColor: t.grouped } }} />
       <Stack.Screen name="new" options={{ presentation: 'modal', contentStyle: { backgroundColor: t.grouped } }} />

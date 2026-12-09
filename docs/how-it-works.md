@@ -23,6 +23,7 @@ phone app ──WebSocket──▶ relay (Vercel Function) ──REST/SSE──�
 - The daemon keeps one SSE subscription to `to:mac:<machineId>`. Phones publish to it through the relay; the daemon publishes its answers to `to:phone:<deviceId>`, which the relay subscribes to for each open phone connection.
 - A phone connection starts with `auth` (device ID and token, checked against the device record in Redis), then carries opaque frames. Connections are replaced before Vercel's maximum function duration.
 - The phone says `hello` on every fresh connection; the Mac answers with a full session snapshot, then pushes `sessions_patch` diffs and the history of the session the phone has open.
+- `hello` lists the optional protocol parts the app understands (`features`). With `rich-history` the Mac adds tool details (commands, diffs, task lists), reasoning, notices and image references to history events, and after the first full window pushes only what changed (`history.from`); apps that don't list it get the older, plainer history. Images are fetched one at a time with `read_image`.
 
 ## Pairing and encryption
 

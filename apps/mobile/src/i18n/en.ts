@@ -41,7 +41,6 @@ export const en = {
   'agent.orcaTerminal': '{agent} · Orca terminal',
 
   // Sessions list
-  'sessions.new': 'New',
   'sessions.filter.all': 'All',
   'sessions.search': 'Search sessions',
   'sessions.noMatches': 'No matching sessions',
@@ -51,7 +50,6 @@ export const en = {
   'sessions.section.running': 'Running',
   'sessions.section.recent': 'Recent',
   'sessionRow.a11y': '{title}, {status}',
-  'sessionRow.question': 'Asks: {questions}',
   'sessionRow.plan': 'Asks to approve a plan',
   'sessionRow.tool': 'Asks to use {tool}: {summary}',
 
@@ -87,20 +85,14 @@ export const en = {
     'The Mac checks itself in the background (every 10 minutes while the phone is online). Run npm run agent-relay -- doctor on the Mac for the full results, including the network and the daemon.',
 
   // Settings
-  'settings.section.connection': 'Connection',
-  'settings.section.mac': 'Mac',
-  'settings.section.phone': 'This phone',
-  'settings.status': 'Status',
   'settings.status.online': 'Online',
   'settings.status.connecting': 'Connecting',
   'settings.status.waitingMac': 'Mac not responding',
   'settings.status.notPaired': 'Needs pairing again',
   'settings.status.stopped': 'Paused',
   'settings.lastMacMessage': 'Last message from Mac',
-  'settings.rtt': 'Round-trip time',
   'settings.relayRegion': 'Relay region',
   'settings.sessions': 'Sessions',
-  'settings.name': 'Name',
   'settings.daemonVersion': 'Daemon version',
   'settings.clockOffset': 'Clock offset',
   'settings.seconds': '{count} s',
@@ -167,7 +159,6 @@ export const en = {
   'new.offline': 'Connect to the Mac to create a task',
   'new.terminalNote': "Agents without a chat mode start in an Orca terminal; on the phone you can only view them.",
   'new.workspace': 'Workspace',
-  'new.workspaceSelected': 'Workspace: {name}',
   'new.searchWorkspaces': 'Search workspaces / repos / branches',
   'new.noWorkspaces': 'No matching workspaces',
   'new.antigravityNote': 'Starts a new conversation in the Antigravity desktop app, with what you write below as the first message.',
@@ -192,8 +183,6 @@ export const en = {
   'changes.kind.screenshot': 'Screenshot',
   'changes.kind.image': 'Image',
   'file.truncated': 'Too long; showing the first 200 KB',
-  'file.imageUnavailable.title': "Can't open this image",
-  'file.imageUnavailable.message': "The image isn't in this conversation's artifacts folder.",
   'file.noWrap': 'No wrap',
   'file.wrap': 'Wrap',
 
@@ -205,8 +194,6 @@ export const en = {
   'session.start': 'This is the start of the history',
   'session.showingRecent': 'Showing the latest {count} entries',
   'session.showingRecent_one': 'Showing the latest {count} entry',
-  'session.newMessages': '↓ {count} new messages',
-  'session.newMessages_one': '↓ {count} new message',
   'session.desktopOnly': "The agent is waiting for your answer on the Mac. This question can only be answered there (the daemon's hook didn't catch it).",
   'session.readOnly.codex': 'Codex desktop sessions are view-only on the phone',
   'session.readOnly.terminal': "Agents in an Orca terminal can't get messages from the phone; view only",
@@ -214,21 +201,11 @@ export const en = {
   'session.notListed': "This session isn't in the Mac's list yet; it shows up here once it is",
 
   // History
-  'history.noContent': '(no content)',
-  'history.date': '{month}/{day} {time}',
-  'history.tools': '{count} tool calls',
-  'history.tools_one': '{count} tool call',
-  'history.toolsNamed': '{count} tool calls: {names}',
-  'history.toolsNamed_one': '{count} tool call: {names}',
-  'history.toolsFailed': ' ({count} failed)',
-  'history.toolsSeparator': ', ',
-  'history.toolState': ' ({state})',
 
   // Markdown
   'markdown.image': 'image',
   'markdown.imagePlain': '[Image]',
   'markdown.imageLabel': '[Image: {label}]',
-  'markdown.viewImage': '[View image: {label}]',
 
   // Composer
   'composer.stopped': 'Stopped the current turn',
@@ -238,24 +215,19 @@ export const en = {
   'composer.stopHard': 'Like the stop button on the desktop: interrupts the current turn right away. Commands it already started in the background keep running.',
   'composer.stopSoft': 'Orca has no cancel command, so this sends a "stop now" message; the agent usually stops after the current step.',
   'composer.stop': 'Stop',
-  'composer.stopButton': '■ Stop',
-  'composer.stopping': 'Stopping…',
   'composer.sentSystem': 'Sent (Antigravity shows it as a system message)',
   'composer.steered': 'Sent; the agent will see it during the current turn',
   'composer.queued': 'Sent; queued after the current turn',
-  'composer.sent': 'Sent',
   'composer.sendFailed': "Couldn't send",
   'composer.queue': 'Queue',
   'composer.steer': 'Steer now',
   'composer.placeholder': 'Message {agent}…',
   'composer.offline': 'Connect to the Mac to send',
   'composer.input': 'Message',
-  'composer.retrySend': 'Retry sending',
   'composer.send': 'Send',
 
   // Pending question / approval
   'pending.failed': "That didn't go through",
-  'pending.question': 'The agent is waiting for your answer',
   'pending.heldForPhone':
     "This question was handed to the phone, so it isn't shown on the Mac for now. If someone comes back to the Mac, it moves there automatically.",
   'pending.multiSelect': 'Select all that apply',
@@ -265,7 +237,6 @@ export const en = {
   'pending.planTitle': 'The agent wants to follow this plan',
   'pending.toolTitle': 'The agent wants to use {tool}',
   'pending.rejectPlaceholder': 'Tell the agent why, or what to change (optional)',
-  'pending.reject': 'Reject',
   'pending.confirmReject': 'Confirm rejection',
   'pending.approvePlan': 'Approve plan',
   'pending.allow': 'Allow',
@@ -340,6 +311,9 @@ export const en = {
   'chat.showFullMessage': 'Show full message',
   'chat.outputTruncated': 'Only the start of the output was sent to the phone.',
   'chat.copied': 'Copied',
+  'chat.filesChanged': '{count} files changed',
+  'chat.filesChanged_one': '{count} file changed',
+  'chat.filesMore': 'Show {count} more',
 
   // Images
   'images.image': 'Image',
@@ -363,6 +337,7 @@ export const en = {
   'settings.section.general': 'General',
   'settings.section.pairing': 'Pairing',
   'settings.section.details': 'Details',
+  'settings.machineId': 'Machine ID',
   'new.loadFailed': "Couldn't load where tasks can start",
   'new.agent': 'Agent',
   'new.pickWorkspace': 'Choose a workspace',

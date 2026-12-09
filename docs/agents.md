@@ -5,7 +5,8 @@
 [Orca](https://github.com/stablyai/orca) 1.4.290 or newer (the `orca agent list / read / send` commands).
 
 - **Sessions** come from `orca agent list`. Chats can receive messages; agents running in Orca terminals are read-only.
-- **History** is read from Claude Code's own transcript (`~/.claude/projects/…/<session>.jsonl`), found through Orca's session database, so the phone sees every message and tool call, paged backwards as you scroll up.
+- **History** is read from Claude Code's own transcript (`~/.claude/projects/…/<session>.jsonl`), found through Orca's session database, so the phone sees every message and tool call, paged backwards as you scroll up. The phone shows it the way Orca's desktop chat does: a finished turn folds behind "Worked for 1m 3s" with the final answer and the files it changed below; consecutive tool calls form one line ("Read 3 files and ran 2 commands") that opens to each command and its output, edit diffs and task lists; reasoning shows as "Thought for 4s"; context compaction and interruptions are marked.
+- **Images** pasted into the chat, images a tool returned (a screenshot, an image file Claude read) and images a reply links with Markdown (`![](docs/shot.png)`, inside the workspace) show inline; the Mac sends each one on request as a JPEG of at most 1280 px.
 - **Sending** uses `orca agent send`: a message queues behind the current turn, or "Steer now" (`--now`) joins the running turn. Messages appear in Orca as your own.
 - **Questions and approvals:** `agent-relay hooks install` adds a `PermissionRequest` hook to `~/.claude/settings.json` (Orca sessions only). `AskUserQuestion`, `ExitPlanMode` and other permission prompts show on the phone while the desktop prompt stays usable; whichever answers first wins.
 - **New task:** `orca agent launch --surface chat` in a workspace you pick.
@@ -24,6 +25,7 @@ The Antigravity desktop app must be running for sending, stopping and new tasks;
 - **New task:** `agentapi new-conversation` through the running app.
 - **Stop:** `CancelCascadeInvocation` on the app's language server, the same call as its stop button.
 - **Artifacts:** the conversation's Markdown documents and browser screenshots (images are downscaled to 1080 px JPEG).
+- **Images** you uploaded and screenshots its steps took show in the conversation, like Claude's.
 
 ## Codex desktop (read-only)
 

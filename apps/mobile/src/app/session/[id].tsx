@@ -16,7 +16,7 @@ import { previousTodoLists, TranscriptContext, TranscriptRow, type TranscriptInf
 import { IconButton, NavBar, StateView } from '../../components/ui';
 import { agentName, statusLabel } from '../../format';
 import { useT } from '../../i18n';
-import { useHistory, useRelay, useSession } from '../../relay/RelayProvider';
+import { useHistory, useNow, useRelay, useSession } from '../../relay/RelayProvider';
 import { radius, space, type, useTheme } from '../../theme';
 import { buildRows, keyEvents, type Row } from '../../transcript';
 
@@ -31,6 +31,7 @@ export default function SessionScreen() {
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList<Row>>(null);
   const [menu, setMenu] = useState(false);
+  const now = useNow(10_000);
 
   // Antigravity replies link the documents they wrote by absolute path; open those that are this
   // conversation's artifacts.
@@ -78,16 +79,24 @@ export default function SessionScreen() {
     });
   }, []);
 
-  // The last turn is in progress while the agent works or waits for an answer from you.
+  // The last turn is in progress while the agent works or waits for an answer from you. A message
+  // just sent counts too: the Mac reports the session as running a moment later.
+  const lastEvent = history?.events.at(-1);
+  const justSent = lastEvent?.kind === 'user_msg' && lastEvent.ts !== undefined && now - lastEvent.ts < 120_000;
   const live =
-    session?.status === 'running'
+    session?.status === 'running' || (justSent && session?.status === 'idle')
       ? 'running'
       : session && (session.pending || session.status === 'waiting_answer' || session.status === 'needs_approval' || session.status === 'waiting_desktop')
         ? 'waiting'
         : false;
   const events = history?.events;
   const info: TranscriptInfo = useMemo(
-    () => ({ sessionId: id, agent: session ? agentName(session) : '', previousTodos: previousTodoLists(keyEvents(events ?? [])) }),
+    () => ({
+      sessionId: id,
+      agent: session ? agentName(session) : '',
+      ...(session?.project ? { project: session.project } : {}),
+      previousTodos: previousTodoLists(keyEvents(events ?? [])),
+    }),
     [id, session, events],
   );
   // Newest at the bottom; an inverted list keeps the view pinned there as rows arrive.
