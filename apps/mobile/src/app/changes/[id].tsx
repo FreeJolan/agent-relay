@@ -2,6 +2,7 @@ import type { SessionChanges } from '@agent-relay/protocol';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { relativeTime } from '../../format';
 import { useT, type MessageKey } from '../../i18n';
 import { useRelay, useSession } from '../../relay/RelayProvider';
@@ -19,6 +20,7 @@ const STATUS: Record<string, MessageKey> = {
 
 export default function ChangesScreen() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const tr = useT();
   const { id } = useLocalSearchParams<{ id: string }>();
   const session = useSession(id);
@@ -62,7 +64,7 @@ export default function ChangesScreen() {
     <View style={{ flex: 1, backgroundColor: t.grouped }}>
       <NavBar title={isAntigravity ? tr('changes.artifacts') : tr('changes.title')} subtitle={session?.title} background={t.grouped} />
       <ScrollView
-        contentContainerStyle={styles.page}
+        contentContainerStyle={[styles.page, { paddingBottom: 40 + insets.bottom }]}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={refresh} />
         }

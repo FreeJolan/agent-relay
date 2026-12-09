@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { TextWrap } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { artifactRelativePath } from '../artifact-path';
 import { Markdown, MarkdownLinkContext, MarkdownSessionContext } from '../components/Markdown';
 import { IconButton, NavBar } from '../components/ui';
@@ -15,6 +16,7 @@ const mono = Platform.select({ ios: 'Menlo', default: 'monospace' });
 /** One changed file's diff, an artifact document, or a screenshot. */
 export default function FileScreen() {
   const t = useTheme();
+  const insets = useSafeAreaInsets();
   const tr = useT();
   const { id, path } = useLocalSearchParams<{ id: string; path: string }>();
   const { query } = useRelay();
@@ -88,7 +90,7 @@ export default function FileScreen() {
     return (
       <View style={{ flex: 1, backgroundColor: t.bg }}>
         {header}
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }}>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 + insets.bottom }}>
           {truncatedNote}
           <MarkdownSessionContext.Provider value={id}>
             <MarkdownLinkContext.Provider value={conversationId ? openLink : null}>
