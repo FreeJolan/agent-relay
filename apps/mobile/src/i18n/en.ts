@@ -201,6 +201,10 @@ export const en = {
   'file.truncated': 'Too long; showing the first 200 KB',
   'file.noWrap': 'No wrap',
   'file.wrap': 'Wrap',
+  'visual.title': 'Page',
+  'visual.openLink': 'Open this link in the browser?',
+  'visual.openLinkAction': 'Open',
+  'visual.someImages': "Some of this page's images could not be loaded",
 
   // Session
   'session.title': 'Session',

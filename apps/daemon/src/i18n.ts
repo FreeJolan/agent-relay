@@ -146,6 +146,8 @@ const en = {
   'error.imageTooLarge': 'This image is too large to send',
   'error.notAnImage': 'Only images can be opened here',
   'error.imageNotFound': 'This image is no longer on the Mac',
+  'error.visualNotFound': 'This page is no longer on the Mac',
+  'error.visualTooLarge': 'This page is too large to open on the phone',
   'error.uploadInvalid': 'The image upload was interrupted. Try again.',
   'error.uploadMissing': 'An image of this message did not reach the Mac. Attach it again.',
   'error.tooManyImages': 'Too many images for one message',
@@ -181,6 +183,11 @@ const en = {
   'changes.none': 'No changes',
   'changes.fileNotChanged': 'This file is not in the list of changes',
   'changes.binary': '(binary file)',
+
+  // Orca chat visuals (HTML pages a reply shows inline on the desktop)
+  'visual.open': 'Open the full page',
+  'visual.onMac': 'Part of this page shows only in Orca on the Mac.',
+  'visual.missing': 'This page is no longer on the Mac.',
   'changes.noArtifacts': 'This conversation has no artifacts yet',
   'changes.noArtifactsDocs': 'This conversation has no artifacts yet (documents or screenshots)',
   'changes.noSuchArtifact': 'No such artifact',
@@ -332,6 +339,8 @@ const zh: Partial<Record<keyof typeof en, string>> = {
   'error.imageTooLarge': '图片太大，无法发送',
   'error.notAnImage': '这里只能打开图片',
   'error.imageNotFound': 'Mac 上已经找不到这张图片',
+  'error.visualNotFound': 'Mac 上已经找不到这个页面',
+  'error.visualTooLarge': '这个页面太大，没法在手机上打开',
   'error.uploadInvalid': '图片上传中断了，请重试。',
   'error.uploadMissing': '这条消息的图片没有传到 Mac，请重新添加。',
   'error.tooManyImages': '一条消息里的图片太多了',
@@ -365,6 +374,11 @@ const zh: Partial<Record<keyof typeof en, string>> = {
   'changes.none': '没有改动',
   'changes.fileNotChanged': '这个文件不在改动列表里',
   'changes.binary': '（二进制文件）',
+
+  // Orca 对话里的可视化页面
+  'visual.open': '打开完整页面',
+  'visual.onMac': '这个页面有部分内容只能在 Mac 上的 Orca 里看到。',
+  'visual.missing': 'Mac 上已经找不到这个页面。',
   'changes.noArtifacts': '这个会话还没有产物',
   'changes.noArtifactsDocs': '这个会话还没有产物（文档或截图）',
   'changes.noSuchArtifact': '没有这个产物',

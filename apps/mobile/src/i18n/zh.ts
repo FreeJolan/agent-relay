@@ -194,6 +194,10 @@ export const zh: Partial<Record<keyof typeof en, string>> = {
   'file.truncated': '内容太长，只显示了前 200 KB',
   'file.noWrap': '不换行',
   'file.wrap': '自动换行',
+  'visual.title': '页面',
+  'visual.openLink': '在浏览器里打开这个链接？',
+  'visual.openLinkAction': '打开',
+  'visual.someImages': '这个页面有部分图片没能加载',
 
   // Session
   'session.title': '会话',

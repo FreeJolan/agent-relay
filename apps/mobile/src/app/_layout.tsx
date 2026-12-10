@@ -36,6 +36,7 @@ function AppStack() {
       <Stack.Screen name="new" options={{ presentation: 'modal', contentStyle: { backgroundColor: t.grouped } }} />
       <Stack.Screen name="changes/[id]" />
       <Stack.Screen name="file" />
+      <Stack.Screen name="visual" />
     </Stack>
   );
 }

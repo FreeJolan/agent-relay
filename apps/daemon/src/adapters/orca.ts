@@ -11,6 +11,7 @@ import type { ImageRef, Session, SessionEvent, SessionStatus } from '@agent-rela
 import type { SendResult } from '../actions';
 import { LocalizedError, m } from '../i18n';
 import { resolveLinkedImage, type ImageSource } from '../images';
+import { scratchFolder, withoutVisualLines } from '../orca-visuals';
 import { claudeImage, claudeLink, readTranscriptPage } from './claude-transcript';
 import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
@@ -82,7 +83,7 @@ const PANE_PREFIX = 'pane:';
 
 export function orcaAgentToSession(agent: OrcaAgent, now = Date.now()): Session {
   const project = [agent.repo, agent.workspace].filter(Boolean).join(' · ');
-  const summary = clip(agent.lastAssistantMessage, MAX_SUMMARY);
+  const summary = clip(withoutVisualLines(agent.lastAssistantMessage), MAX_SUMMARY);
   let status = orcaStatus(agent.state);
   if (status === 'running' && agent.updatedAt && now - agent.updatedAt > STALE_WORKING_MS) status = 'idle';
   // Without a session id, `orca agent read` cannot open the pane: key it by pane and offer no history.
@@ -203,12 +204,14 @@ export class OrcaAdapter implements Adapter {
     return sendToOrca(nativeId, STOP_MESSAGE, true);
   }
 
-  /** An image of a Claude session (`EventImage.id`), or an image file inside its workspace. */
+  /**
+   * An image of a Claude session (`EventImage.id`), or an image file inside its workspace or its
+   * scratch folder (where Orca keeps the chat's visuals and their screenshots).
+   */
   async imageSource(nativeId: string, ref: ImageRef): Promise<ImageSource> {
     if ('path' in ref) {
       const root = this.workspacePath(nativeId);
-      if (!root) throw new LocalizedError(m('error.noWorkspace'));
-      return { file: resolveLinkedImage(ref.path, [root]) };
+      return { file: resolveLinkedImage(ref.path, [...(root ? [root] : []), scratchFolder(nativeId)]) };
     }
     const link = claudeLink(nativeId);
     if (!link) throw new LocalizedError(m('error.imageNotFound'));
