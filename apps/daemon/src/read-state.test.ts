@@ -1,14 +1,17 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { deflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Session } from '@agent-relay/protocol';
 import { base64ImageSize, fileImageSize, imageSize } from './image-size';
 import { OrcaRuntimeError, type OrcaRuntime } from './orca-runtime';
-import { ReadState, ReadStateError } from './read-state';
+import { ReadState, ReadStateError, shownUnread, sleepingOrcaChats } from './read-state';
 
 const dir = mkdtempSync(join(tmpdir(), 'ar-read-'));
+/** No Orca chat asleep (and no reading the real Orca's database in tests). */
+const awake = () => new Set<string>();
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const session = (id: string, lastActivityAt: number, source: Session['source'] = 'antigravity'): Session => ({
@@ -41,7 +44,7 @@ function fakeOrca(ps: unknown, failSetRead?: OrcaRuntimeError) {
 describe('read state', () => {
   it('counts sessions from before the first run as read, newer activity as unread', () => {
     let now = 1_000;
-    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'a.json'), () => now);
+    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'a.json'), () => now, awake);
     expect(state.apply([session('antigravity:old', 900)])[0]!.unread).toBeUndefined();
     now = 2_000;
     const [fresh] = state.apply([session('antigravity:new', 1_500)]);
@@ -51,7 +54,7 @@ describe('read state', () => {
   it('marks read and unread, and remembers it across restarts', async () => {
     let now = 1_000;
     const file = join(dir, 'b.json');
-    const state = new ReadState(fakeOrca({}).runtime, file, () => now);
+    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
     const s = session('antigravity:x', 1_500);
     now = 2_000;
     await state.mark(s, true);
@@ -59,7 +62,7 @@ describe('read state', () => {
     await state.mark(s, false);
     expect(state.isUnread(s)).toBe(true);
     state.flush();
-    const again = new ReadState(fakeOrca({}).runtime, file, () => now);
+    const again = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
     expect(again.isUnread(s)).toBe(true);
     await again.mark(s, true);
     expect(again.isUnread({ ...s, lastActivityAt: 1_900 })).toBe(false);
@@ -71,7 +74,7 @@ describe('read state', () => {
 
   it('never shows a session open on a phone as unread, and moves its mark along', () => {
     let now = 1_000;
-    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'e.json'), () => now);
+    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'e.json'), () => now, awake);
     now = 3_000;
     const s = session('antigravity:open', 2_000);
     expect(state.apply([s], new Set([s.id]))[0]!.unread).toBeUndefined();
@@ -84,7 +87,7 @@ describe('read state', () => {
     const pane = 'structured-agent-session-abc:1234';
     const ps = { worktrees: [{ agents: [{ paneKey: pane, orcaSessionId: 'abc', activity: { listed: true, unread: true, sortAt: 1_700 } }, { paneKey: 'tab:9', orcaSessionId: null, activity: { listed: false } }] }] };
     const { runtime, calls } = fakeOrca(ps);
-    const state = new ReadState(runtime, join(dir, 'c.json'));
+    const state = new ReadState(runtime, join(dir, 'c.json'), Date.now, awake);
     const chat = session('orca:abc', 1_700, 'orca');
     expect(state.isUnread(chat)).toBe(false); // nothing known before the first refresh
     expect(await state.refreshOrca()).toBe(true);
@@ -117,7 +120,7 @@ describe('read state', () => {
         return method === 'worktree.ps' ? ps : method === 'agentActivity.marks' ? marks : { applied: true };
       },
     } as unknown as OrcaRuntime;
-    const state = new ReadState(runtime, join(dir, 'f.json'));
+    const state = new ReadState(runtime, join(dir, 'f.json'), Date.now, awake);
     await state.refreshOrca();
     const unread = (id: string) => state.isUnread(session(`orca:${id}`, 0, 'orca'));
     expect([unread('done-unseen'), unread('done-seen'), unread('idle'), unread('manual')]).toEqual([true, false, false, true]);
@@ -136,7 +139,7 @@ describe('read state', () => {
         return { epoch: 'e', revision: 1 };
       },
     } as unknown as OrcaRuntime;
-    const state = new ReadState(runtime, join(dir, 'g.json'), () => 5_000);
+    const state = new ReadState(runtime, join(dir, 'g.json'), () => 5_000, awake);
     await state.refreshOrca();
     const chat = session('orca:abc', 2_000, 'orca');
     await state.mark(chat, false);
@@ -148,7 +151,7 @@ describe('read state', () => {
   it('keeps marks of a source that failed to list, and Orca dots when Orca is only slow', async () => {
     let now = 1_000;
     const file = join(dir, 'h.json');
-    const state = new ReadState(fakeOrca({}).runtime, file, () => now);
+    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
     now = 2_000;
     await state.mark(session('antigravity:kept', 1_500), true);
     state.prune([], new Set(['antigravity']));
@@ -164,16 +167,75 @@ describe('read state', () => {
         return ps;
       },
     } as unknown as OrcaRuntime;
-    const orca = new ReadState(runtime, join(dir, 'i.json'));
+    const orca = new ReadState(runtime, join(dir, 'i.json'), Date.now, awake);
     await orca.refreshOrca();
     slow = true;
     expect(await orca.refreshOrca()).toBe(false);
     expect(orca.isUnread(session('orca:abc', 1, 'orca'))).toBe(true);
   });
 
+  it('counts Orca chats the way the desktop shows them: no running turns, no sleeping chats', async () => {
+    const agent = (id: string, status: string) => ({ paneKey: `pane-${id}`, orcaSessionId: id, activity: { listed: true, unread: true, status, sortAt: 1 } });
+    const ps = {
+      worktrees: [
+        { agents: [agent('awake-done', 'done'), agent('running', 'working'), agent('asleep-done', 'done')] },
+        { agents: [agent('asleep-manual', 'done'), agent('asleep-asking', 'waiting'), agent('running-manual', 'working')] },
+      ],
+    };
+    const marks = { marks: { manuallyUnreadTurnsByPaneKey: { 'pane-asleep-manual': 1, 'pane-running-manual': 1 } } };
+    const runtime = {
+      async call(method: string) {
+        return method === 'worktree.ps' ? ps : marks;
+      },
+    } as unknown as OrcaRuntime;
+    const asleep = new Set(['asleep-done', 'asleep-manual', 'asleep-asking']);
+    const state = new ReadState(runtime, join(dir, 'j.json'), Date.now, () => asleep);
+    await state.refreshOrca();
+    const unread = (id: string) => state.isUnread(session(`orca:${id}`, 0, 'orca'));
+    expect(['awake-done', 'running', 'asleep-done', 'asleep-manual', 'asleep-asking', 'running-manual'].map(unread)).toEqual([true, false, false, true, true, true]);
+
+    // Woken up (a new message clears Orca's Sleep): its unread turn counts again.
+    asleep.delete('asleep-done');
+    expect(await state.refreshOrca()).toBe(true);
+    expect(unread('asleep-done')).toBe(true);
+  });
+
+  it('applies the same counting to the marks-only rule, and does without the marks when a verdict is published', async () => {
+    expect(shownUnread(true, 'working', false, false)).toBe(false);
+    expect(shownUnread(true, 'interrupted', false, false)).toBe(false);
+    expect(shownUnread(true, 'failed', false, false)).toBe(true);
+    expect(shownUnread(true, undefined, false, false)).toBe(true);
+    expect(shownUnread(true, 'done', true, false)).toBe(false);
+    expect(shownUnread(true, 'blocked', true, false)).toBe(true);
+    expect(shownUnread(false, 'done', false, true)).toBe(false);
+    const ps = { worktrees: [{ agents: [{ paneKey: 'p', orcaSessionId: 'abc', activity: { unread: true, status: 'done' } }] }] };
+    // fakeOrca refuses agentActivity.marks: the published verdict is enough.
+    const state = new ReadState(fakeOrca(ps).runtime, join(dir, 'k.json'), Date.now, awake);
+    await state.refreshOrca();
+    expect(state.isUnread(session('orca:abc', 1, 'orca'))).toBe(true);
+  });
+
+  it("reads which Orca chats are asleep from Orca's session records", () => {
+    const path = join(dir, 'agent-session-domain.db');
+    const db = new DatabaseSync(path);
+    db.exec('create table agent_session_records (session_id text primary key, record_json text not null)');
+    const insert = db.prepare('insert into agent_session_records values (?, ?)');
+    insert.run('slept', JSON.stringify({ sleptAt: 1_700_000_000_000 }));
+    insert.run('awake', JSON.stringify({ provider: 'claude' }));
+    insert.run('broken', 'not json');
+    const read = sleepingOrcaChats([path, join(dir, 'missing.db')]);
+    expect([...read()]).toEqual(['slept']);
+    // Unchanged database: the same answer without reading it again.
+    expect(read()).toBe(read());
+    insert.run('slept-later', JSON.stringify({ sleptAt: 1_700_000_000_500 }));
+    db.close();
+    expect([...read()].sort()).toEqual(['slept', 'slept-later']);
+    expect([...sleepingOrcaChats([join(dir, 'missing.db')])()]).toEqual([]);
+  });
+
   it("explains that Orca marks unread only with its window open", async () => {
     const ps = { worktrees: [{ agents: [{ paneKey: 'p', orcaSessionId: 'abc', activity: { unread: false } }] }] };
-    const state = new ReadState(fakeOrca(ps, new OrcaRuntimeError('agentActivity.setRead: no window', 'agent_activity_needs_desktop_window')).runtime, join(dir, 'd.json'));
+    const state = new ReadState(fakeOrca(ps, new OrcaRuntimeError('agentActivity.setRead: no window', 'agent_activity_needs_desktop_window')).runtime, join(dir, 'd.json'), Date.now, awake);
     await state.refreshOrca();
     await expect(state.mark(session('orca:abc', 1, 'orca'), false)).rejects.toMatchObject({ reason: 'needs_desktop' });
     await expect(state.mark(session('orca:other', 1, 'orca'), true)).rejects.toBeInstanceOf(ReadStateError);

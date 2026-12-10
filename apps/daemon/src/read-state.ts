@@ -2,15 +2,21 @@
  * Which sessions have something nobody has looked at, and marking them read or unread.
  *
  * - Orca (chats and terminal agents): Orca's own state, the verdict its desktop window publishes in
- *   `worktree.ps` (per pane: an agent turn after the pane's read mark). Reading a chat on the phone
- *   calls `agentActivity.setRead`, as Orca's own mobile app does, so the desktop's dot goes too.
+ *   `worktree.ps` (per pane: an agent turn after the pane's read mark), counted the way the desktop
+ *   shows it: only turns its Activity inbox lists (finished, or waiting on you; not running or
+ *   stopped), and nothing in a chat put to sleep (Orca's Sleep, which also takes its workspace out
+ *   of the sidebar) unless it was marked unread by hand. Reading a chat on the phone calls `agentActivity.setRead`, as Orca's own mobile app does,
+ *   so the desktop's dot goes too.
  * - Everything else (Antigravity and Codex have no read state of their own): a read mark per
  *   session kept here; a session is unread when its activity is newer than the mark. Sessions
  *   from before the first run count as read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Session } from '@agent-relay/protocol';
+import { readOnlyDbUri, statToken } from './adapters/types';
 import { homeDir } from './config';
 import { OrcaRuntime, OrcaRuntimeError } from './orca-runtime';
 
@@ -36,7 +42,7 @@ interface PsAgent {
   orcaSessionId?: string | null;
   state?: string;
   stateStartedAt?: number;
-  activity?: { unread?: boolean; sortAt?: number };
+  activity?: { unread?: boolean; sortAt?: number; status?: string };
 }
 
 interface WorktreePs {
@@ -69,6 +75,58 @@ export function unreadFromMarks(agent: PsAgent, marks: ActivityMarks['marks']): 
   return { paneKey: pk, unread, ...(at !== undefined ? { sortAt: at } : {}) };
 }
 
+/** Waiting on you: a to-do on the desktop whatever else holds. */
+const NEEDS_YOU = new Set(['waiting', 'blocked', 'permission']);
+/**
+ * What the desktop's Activity inbox lists: a finished turn, or one waiting on you. A running turn
+ * shows up once it ends; a stopped one never does.
+ */
+const LISTED = new Set(['done', 'failed', 'unconfirmed', ...NEEDS_YOU]);
+
+/**
+ * Orca's verdict as the desktop shows it. Manual "unread" always stands; otherwise only a turn the
+ * inbox lists counts, and not in a chat put to sleep unless it waits on you.
+ */
+export function shownUnread(unread: boolean, status: string | undefined, asleep: boolean, manual: boolean): boolean {
+  if (!unread || manual) return unread;
+  if (status !== undefined && !LISTED.has(status)) return false;
+  return !asleep || NEEDS_YOU.has(status ?? '');
+}
+
+const ORCA_SESSION_DBS = ['agent-session-domain.db', 'agent-session-journal.db'].map((f) => join(homedir(), 'Library', 'Application Support', 'orca', f));
+
+/**
+ * Orca chats put to sleep (Orca's Sleep, by hand or by its workspace cleanup): their records carry
+ * `sleptAt` until the next message wakes them. Read again only when the database changed.
+ */
+export function sleepingOrcaChats(dbPaths: readonly string[] = ORCA_SESSION_DBS): () => ReadonlySet<string> {
+  let token = '';
+  let slept: ReadonlySet<string> = new Set();
+  return () => {
+    const next = statToken(dbPaths.flatMap((path) => [path, `${path}-wal`]));
+    if (next === token) return slept;
+    const found = new Set<string>();
+    for (const path of dbPaths) {
+      if (!existsSync(path)) continue;
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(readOnlyDbUri(path), { readOnly: true });
+        const rows = db
+          .prepare("select session_id from agent_session_records where json_valid(record_json) and json_extract(record_json, '$.sleptAt') > 0")
+          .all() as { session_id: string }[];
+        for (const row of rows) found.add(row.session_id);
+      } catch {
+        // Unreadable or another schema: nothing counts as asleep (as before this was read).
+      } finally {
+        db?.close();
+      }
+    }
+    token = next;
+    slept = found;
+    return slept;
+  };
+}
+
 const PANE_PREFIX = 'orca:pane:';
 /** Marking goes through Orca's renderer; don't let a busy window hold up the caller. */
 const MARK_TIMEOUT_MS = 3_000;
@@ -94,6 +152,7 @@ export class ReadState {
     private readonly runtime: OrcaRuntime = new OrcaRuntime(),
     private readonly file = join(homeDir, 'read-state.json'),
     private readonly now: () => number = Date.now,
+    private readonly sleeping: () => ReadonlySet<string> = sleepingOrcaChats(),
   ) {
     this.local = this.load();
   }
@@ -128,12 +187,20 @@ export class ReadState {
     this.refreshing ??= (async () => {
       const before = this.orcaSignature();
       try {
-        const ps = await this.runtime.call<WorktreePs>('worktree.ps', {}, timeoutMs);
+        const [ps, marked] = await Promise.all([
+          this.runtime.call<WorktreePs>('worktree.ps', {}, timeoutMs),
+          this.runtime.call<ActivityMarks>('agentActivity.marks', {}, timeoutMs).then(
+            (reply) => ({ marks: reply.marks ?? {} }),
+            (error: unknown) => ({ error }),
+          ),
+        ]);
         const agents = (ps.worktrees ?? []).flatMap((worktree) => worktree.agents ?? []);
-        // The desktop's own verdict when a window publishes it; otherwise Orca's rule on its marks.
-        const marks = agents.some((agent) => agent.activity)
-          ? undefined
-          : (await this.runtime.call<ActivityMarks>('agentActivity.marks', {}, timeoutMs)).marks ?? {};
+        // The desktop's own verdict when a window publishes it; otherwise Orca's rule on its marks
+        // (which are needed then). The marks also say which chats were marked unread by hand.
+        const published = agents.some((agent) => agent.activity);
+        if (!published && 'error' in marked) throw marked.error;
+        const marks = 'marks' in marked ? marked.marks : undefined;
+        const sleeping = this.sleeping();
         const next = new Map<string, OrcaPaneActivity>();
         for (const agent of agents) {
           if (!agent.paneKey) continue;
@@ -147,6 +214,12 @@ export class ReadState {
               ? unreadFromMarks(agent, marks)
               : undefined;
           if (!entry) continue;
+          entry.unread = shownUnread(
+            entry.unread,
+            agent.activity?.status ?? agent.state,
+            Boolean(agent.orcaSessionId && sleeping.has(agent.orcaSessionId)),
+            typeof marks?.manuallyUnreadTurnsByPaneKey?.[agent.paneKey] === 'number',
+          );
           next.set(`pane:${agent.paneKey}`, entry);
           if (agent.orcaSessionId) next.set(agent.orcaSessionId, entry);
         }

@@ -2,6 +2,10 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.9.2 — 2026-12-10
+
+- **Unread counts match Orca's desktop**: a Claude chat in Orca no longer counts as unread while its turn is still running (it does once the turn ends unseen), after you stopped it, or after it was put to sleep in Orca (Sleep takes its workspace out of the desktop sidebar), unless you marked it unread yourself. A chat put to sleep counts again once a new message wakes it.
+
 ## 0.9.1 — 2026-12-10
 
 - **Messages show up the moment you send them**: the message box empties and your message is in the conversation at once, marked "Sending…", while the Mac delivers it. Once the agent has it, the turn shows as working right away; a message sent while the agent is busy says it is queued (or sent into the current turn).
