@@ -202,6 +202,7 @@ export const en = {
   'file.noWrap': 'No wrap',
   'file.wrap': 'Wrap',
   'visual.title': 'Page',
+  'visual.left': 'This page tried to open something else, so it was closed.',
   'visual.openLink': 'Open this link in the browser?',
   'visual.openLinkAction': 'Open',
   'visual.someImages': "Some of this page's images could not be loaded",

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { outlineVisual, parseVisualLine, readVisual, scratchFolder, visualMarkdown, withoutVisualLines, withVisualsAsMarkdown, type VisualPage } from './orca-visuals';
+import { imagePathRef, outlineVisual, parseVisualLine, readVisual, scratchFolder, visualMarkdown, withoutVisualLines, withVisualsAsMarkdown, type VisualPage } from './orca-visuals';
 
 const data = mkdtempSync(join(tmpdir(), 'ar-visual-'));
 afterAll(() => rmSync(data, { recursive: true, force: true }));
@@ -97,9 +97,43 @@ describe('Orca chat visuals', () => {
     expect(withVisualsAsMarkdown('no visuals', read, { locale: 'en', canOpen: true })).toBe('no visuals');
 
     expect(visualMarkdown({ file: 'gone.html' }, undefined, { locale: 'en', canOpen: true })).toBe('**gone**\n\n_This page is no longer on the Mac._');
+    expect(visualMarkdown({ file: 'a.html', title: 'Same' }, { ...page, outline: [{ kind: 'text', text: 'Same' }, { kind: 'text', text: 'Same' }] }, { locale: 'en', canOpen: false })).toBe('**Same**\n\nSame');
     expect(visualMarkdown({ file: 'chart.html' }, { ...page, outline: [], complete: false }, { locale: 'en', canOpen: false })).toBe(
       '**chart**\n\n_Part of this page shows only in Orca on the Mac._',
     );
+  });
+
+  it('reads a crafted page in linear time', () => {
+    const folder = join(data, 'outline');
+    const big = 500 * 1024;
+    for (const html of ['<!--' + 'a'.repeat(big), '<head>' + 'a'.repeat(big), '<h1>' + 'a'.repeat(big), '<style>' + 'a'.repeat(big), '<a'.repeat(big / 2), '<img src="' + 'a'.repeat(big), '&a'.repeat(big / 2)]) {
+      const started = performance.now();
+      outlineVisual(html, folder);
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it('finds images the page names URL-encoded, and names them so the Markdown link stays whole', () => {
+    const folder = join(data, 'encoded');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'a b (1).png'), 'png');
+    const page = outlineVisual('<img src="a%20b%20(1).png"><img src="%2e%2e/outside.png">', folder);
+    expect(page.images.map((i) => i.src)).toEqual(['a%20b%20(1).png']);
+    expect(imagePathRef('/x/Application Support/a b (1).png')).toBe('/x/Application%20Support/a%20b%20%281%29.png');
+    expect(decodeURI(imagePathRef('/x/a (1).png'))).toBe('/x/a (1).png');
+  });
+
+  it("keeps a page's headings as text, and leaves the rest of the reply as it was", () => {
+    const page: VisualPage = {
+      html: '',
+      images: [],
+      outline: ['```', '1. Setup', '- item', '# Title', 'Plain'].map((text) => ({ kind: 'text' as const, text })),
+      complete: true,
+    };
+    const md = visualMarkdown({ file: 'a.html', title: 'T' }, page, { locale: 'en', canOpen: false });
+    expect(md.split('\n\n')).toEqual(['**T**', '\u200b```', '\u200b1. Setup', '\u200b- item', '\u200b# Title', 'Plain']);
+    const reply = 'Code:\n\n```\na\n\n\n\nb\n```\n\n\n::orca-visual{file="a.html"}\n\n\n\nAfter';
+    expect(withVisualsAsMarkdown(reply, () => ({ ...page, outline: [] }), { locale: 'en', canOpen: false })).toBe('Code:\n\n```\na\n\n\n\nb\n```\n\n**a**\n\nAfter');
   });
 
   it('leaves visual lines out of one-line previews', () => {

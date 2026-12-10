@@ -57,7 +57,7 @@ import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
 import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
-import { readVisual, withVisualsAsMarkdown } from './orca-visuals';
+import { imagePathRef, readVisual, withVisualsAsMarkdown } from './orca-visuals';
 import { OrcaRuntime, OrcaRuntimeError, type OrcaSessionOptions } from './orca-runtime';
 import { ReadState, ReadStateError } from './read-state';
 import { UploadStore, type Upload } from './uploads';
@@ -782,7 +782,7 @@ export class RelayService {
         file: request.file,
         html: page.html,
         // Encoded as in the Markdown the transcript shows, so the phone fetches each image once.
-        images: page.images.map(({ src, path }) => ({ src, path: encodeURI(path) })),
+        images: page.images.map(({ src, path }) => ({ src, path: imagePathRef(path) })),
       });
     } catch (err) {
       this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });

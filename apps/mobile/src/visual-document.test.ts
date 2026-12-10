@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { allowedInVisual, buildVisualDocument, inlineImages, parseVisualHref, visualCsp, type VisualTheme } from './visual-document';
+import { parseBlocks } from './markdown-parse';
+import { allowedInVisual, buildVisualDocument, inlineImages, linkFromMessage, parseVisualHref, visualBootstrap, visualCsp, withoutRefresh, type VisualTheme } from './visual-document';
 
 const theme: VisualTheme = {
   dark: false,
@@ -62,5 +63,31 @@ describe('visual pages', () => {
     expect(allowedInVisual('https://example.com/')).toBe(false);
     expect(allowedInVisual('file:///etc/hosts')).toBe(false);
     expect(allowedInVisual('javascript:alert(1)')).toBe(false);
+    expect(allowedInVisual('data:text/html,<script>fetch(1)</script>')).toBe(false);
+    expect(allowedInVisual('about:srcdoc')).toBe(false);
+    expect(withoutRefresh('<head><META HTTP-EQUIV=Refresh content="0;url=data:text/html,x"><meta charset="utf-8"></head>')).toBe('<head><meta charset="utf-8"></head>');
+  });
+
+  it("opens only links the bootstrap sends, with this load's token", () => {
+    const token = 'a'.repeat(32);
+    expect(visualBootstrap(token)).toContain(`'agent-relay-link:${token}:'`);
+    expect(() => visualBootstrap("x';alert(1);'")).toThrow();
+    expect(linkFromMessage(`agent-relay-link:${token}:https://example.com/a`, token)).toBe('https://example.com/a');
+    expect(linkFromMessage('agent-relay-link:wrong:https://example.com/a', token)).toBeUndefined();
+    expect(linkFromMessage(JSON.stringify({ type: 'link', url: 'https://example.com/' }), token)).toBeUndefined();
+    expect(linkFromMessage(`agent-relay-link:${token}:javascript:alert(1)`, token)).toBeUndefined();
+  });
+
+  it('stays fast on a crafted page', () => {
+    for (const html of ['<img'.repeat(120_000), '<img '.repeat(100_000) + '>', '<img'.repeat(120_000) + '>', '<meta '.repeat(100_000) + '>', '<img src="a.png"' + ' '.repeat(500_000)]) {
+      const started = performance.now();
+      buildVisualDocument({ html, images: { 'a.png': PNG }, isolated: true, theme });
+      expect(performance.now() - started).toBeLessThan(500);
+    }
+  });
+
+  it("keeps the Mac's Markdown for a page as it is meant", () => {
+    const md = '**Shots**\n\n\u200b```\n\n\u200b1. Setup\n\n![A](/x/Application%20Support/a%20%281%29.png)\n\n[Open the full page](agent-relay-visual:a.html?title=Shots)';
+    expect(parseBlocks(md).map((b) => b.kind)).toEqual(['para', 'para', 'para', 'para', 'para']);
   });
 });

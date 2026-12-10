@@ -100,7 +100,7 @@ function inside(folder: string, name: string): string | undefined {
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 function decode(text: string): string {
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
+  return text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{1,10});/gi, (whole, name: string) => {
     if (name[0] === '#') {
       const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
       return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : whole;
@@ -109,10 +109,7 @@ function decode(text: string): string {
   });
 }
 
-function plain(html: string): string {
-  return decode(html.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
-}
-
+/** One attribute of one tag (`tag` is a single, size-capped tag). */
 function attribute(tag: string, name: string): string | undefined {
   const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i').exec(tag);
   return match ? decode(match[1] ?? match[2] ?? match[3] ?? '') : undefined;
@@ -123,42 +120,129 @@ function localSrc(src: string): boolean {
   return !!src && !/^[a-z][a-z0-9+.-]*:/i.test(src) && !src.startsWith('/') && !src.startsWith('\\') && !src.split(/[/\\]/).includes('..');
 }
 
-const RICH = /<(script|svg|canvas|table|iframe|video|audio|object|embed|form|input|math)\b/i;
+/** Elements whose content is not markup: skipped whole. */
+const RAW_TEXT = new Set(['script', 'style', 'template', 'noscript', 'textarea', 'title', 'xmp']);
+/** Anything the Markdown cannot show: the page has more than its outline. */
+const RICH = new Set(['script', 'svg', 'canvas', 'table', 'iframe', 'video', 'audio', 'object', 'embed', 'form', 'input', 'select', 'textarea', 'button', 'math', 'picture']);
+/** Short text that labels what follows. */
+const CAPTIONS = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'figcaption', 'caption']);
+const MAX_TAG_CHARS = 8 * 1024;
+const MAX_OUTLINE = 200;
+const MAX_CAPTION_CHARS = 300;
 
-/** Reads the page's parts the phone shows natively; `folder` resolves its local images. */
+/**
+ * Reads the page's parts the phone shows natively; `folder` resolves its local images. A single
+ * forward scan (no backtracking patterns): a page is the agent's to write, and a crafted one must
+ * not hold up the daemon.
+ */
 export function outlineVisual(html: string, folder: string): VisualPage {
-  const body = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<head\b[\s\S]*?<\/head\s*>/gi, '')
-    .replace(/<(style|script|template|noscript)\b[\s\S]*?<\/\1\s*>/gi, (_whole, tag: string) => (tag.toLowerCase() === 'script' ? '<script>' : ''));
+  // Tag names compare in ASCII lower case; this copy keeps every index of `html`.
+  const lower = html.replace(/[A-Z]+/g, (upper) => upper.toLowerCase());
   const images: VisualImage[] = [];
   const bySrc = new Map<string, VisualImage>();
   const outline: VisualPage['outline'] = [];
-  let complete = !RICH.test(body);
-  const PART = /<(h[1-6]|figcaption|caption)\b[^>]*>([\s\S]*?)<\/\1\s*>|<img\b[^>]*>/gi;
-  const leftover = body.replace(PART, (whole, tag: string | undefined, inner: string | undefined) => {
-    if (tag) {
-      const text = plain(inner ?? '');
-      if (text) outline.push({ kind: 'text', text });
-      return ' ';
+  let complete = true;
+  let inHead = false;
+  let caption: { name: string; text: string } | undefined;
+
+  const text = (raw: string) => {
+    if (inHead || !raw) return;
+    if (caption) caption.text += raw;
+    else if (decode(raw).trim()) complete = false;
+  };
+  const push = (part: VisualPage['outline'][number]) => {
+    if (outline.length < MAX_OUTLINE) outline.push(part);
+    else complete = false;
+  };
+  const endCaption = () => {
+    const words = decode(caption!.text).replace(/\s+/g, ' ').trim().slice(0, MAX_CAPTION_CHARS);
+    caption = undefined;
+    if (words) push({ kind: 'text', text: words });
+  };
+  const image = (tag: string) => {
+    const src = attribute(tag, 'src') ?? '';
+    let name = src.split(/[?#]/)[0]!;
+    try {
+      name = decodeURIComponent(name);
+    } catch {
+      // as written
     }
-    const src = attribute(whole, 'src') ?? '';
-    const path = localSrc(src) && IMAGE_FILE.test(src.split(/[?#]/)[0]!) ? inside(folder, src.split(/[?#]/)[0]!) : undefined;
+    const path = localSrc(name) && IMAGE_FILE.test(name) ? inside(folder, name) : undefined;
     if (!path) {
       complete = false;
-      return ' ';
+      return;
     }
-    let image = bySrc.get(src);
-    if (!image) {
-      const alt = attribute(whole, 'alt')?.trim();
-      image = { src, path, ...(alt ? { alt } : {}) };
-      bySrc.set(src, image);
-      images.push(image);
+    let found = bySrc.get(src);
+    if (!found) {
+      const alt = attribute(tag, 'alt')?.replace(/\s+/g, ' ').trim();
+      found = { src, path, ...(alt ? { alt } : {}) };
+      bySrc.set(src, found);
+      images.push(found);
     }
-    outline.push({ kind: 'image', image });
-    return ' ';
-  });
-  if (plain(leftover)) complete = false;
+    push({ kind: 'image', image: found });
+  };
+
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      text(html.slice(i));
+      break;
+    }
+    text(html.slice(i, lt));
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt < 0) {
+      text(html.slice(lt));
+      break;
+    }
+    i = gt + 1;
+    const tag = /^<(\/?)([a-z][a-z0-9-]*)/.exec(lower.slice(lt, Math.min(gt + 1, lt + 40)));
+    if (!tag) {
+      // `<!doctype …>`, `<?xml …?>`, or a lone "<" in the text.
+      if (html[lt + 1] !== '!' && html[lt + 1] !== '?') text(html.slice(lt, gt + 1));
+      continue;
+    }
+    const closing = tag[1] === '/';
+    const name = tag[2]!;
+    if (gt - lt > MAX_TAG_CHARS) {
+      complete = false;
+      continue;
+    }
+    if (name === 'head') {
+      inHead = !closing;
+      continue;
+    }
+    if (name === 'body' || name === 'html') {
+      inHead = false;
+      continue;
+    }
+    if (!closing && RAW_TEXT.has(name)) {
+      if (name === 'script') complete = false;
+      const end = lower.indexOf(`</${name}`, i);
+      const after = end < 0 ? -1 : html.indexOf('>', end);
+      i = after < 0 ? html.length : after + 1;
+      continue;
+    }
+    if (inHead) continue;
+    if (RICH.has(name)) complete = false;
+    if (CAPTIONS.has(name)) {
+      if (!closing && !caption) caption = { name, text: '' };
+      else if (closing && caption?.name === name) endCaption();
+      continue;
+    }
+    if (name === 'img' && !closing) {
+      if (caption) endCaption();
+      image(html.slice(lt, gt + 1));
+    } else if (caption) {
+      caption.text += ' ';
+    }
+  }
+  if (caption) endCaption();
   return { html, images, outline, complete };
 }
 
@@ -189,6 +273,22 @@ function inlineSafe(text: string): string {
   return text.replace(/[*[\]]/g, '').trim();
 }
 
+/**
+ * A heading or caption as a paragraph of its own: a line that would start a list, quote, heading,
+ * table, rule or code block gets an invisible first character, so it stays text.
+ */
+function paragraphSafe(text: string): string {
+  return /^\s*(?:[#>|+*_~`=-]|\d+[.)])/.test(text) ? `\u200b${text}` : text;
+}
+
+/**
+ * How the Markdown (and `read_visual`) name an image file for `read_image`: URI-encoded, with
+ * parentheses too, so the link target has no space or ")" to end it early.
+ */
+export function imagePathRef(path: string): string {
+  return encodeURI(path).replace(/[()]/g, (c) => (c === '(' ? '%28' : '%29'));
+}
+
 /** `(`, `)` and spaces never appear in the link target, so the phone's Markdown finds its end. */
 function linkTarget(file: string, title?: string): string {
   const encoded = title ? encodeURIComponent(title).replace(/[()'!*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`) : '';
@@ -206,9 +306,13 @@ export function visualMarkdown(directive: VisualDirective, page: VisualPage | un
   const parts: string[] = [];
   const title = directive.title ?? directive.file.replace(/\.html$/, '');
   parts.push(`**${inlineSafe(title)}**`);
-  for (const part of page?.outline ?? []) {
-    if (part.kind === 'text') parts.push(part.text);
-    else parts.push(`![${inlineSafe(part.image.alt ?? '')}](${encodeURI(part.image.path)})`);
+  const outline = page?.outline ?? [];
+  // A page often opens with its title as a heading: say it once.
+  const first = outline[0];
+  const skip = first?.kind === 'text' && first.text.trim() === title.trim() ? 1 : 0;
+  for (const part of outline.slice(skip)) {
+    if (part.kind === 'text') parts.push(paragraphSafe(part.text));
+    else parts.push(`![${inlineSafe(part.image.alt ?? '')}](${imagePathRef(part.image.path)})`);
   }
   if (!page) parts.push(`_${render(options.locale, m('visual.missing'))}_`);
   else if (options.canOpen) parts.push(`[${render(options.locale, m('visual.open'))}](${linkTarget(directive.file, directive.title)})`);
@@ -224,25 +328,36 @@ export function withVisualsAsMarkdown(text: string, read: (file: string) => Visu
   if (!text.includes(MARKER)) return text;
   let fence: string | null = null;
   let changed = false;
-  const lines = text.split('\n').map((line) => {
+  /** Blank lines right after an inserted visual are dropped (it brings its own). */
+  let afterVisual = false;
+  const out: string[] = [];
+  for (const line of text.split('\n')) {
     const bare = line.replace(/\r$/, '');
     if (fence) {
       const closer = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(bare)?.[1];
       if (closer && closer[0] === fence[0] && closer.length >= fence.length) fence = null;
-      return line;
+      out.push(line);
+      continue;
     }
     const opener = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(bare)?.[1];
-    if (opener) {
-      fence = opener;
-      return line;
+    const directive = opener ? undefined : parseVisualLine(bare);
+    if (directive) {
+      // Paragraphs of its own: one blank line before and after, whatever was there.
+      while (out.length && !out[out.length - 1]!.trim()) out.pop();
+      if (out.length) out.push('');
+      out.push(...visualMarkdown(directive, read(directive.file), options).split('\n'), '');
+      afterVisual = true;
+      changed = true;
+      continue;
     }
-    const directive = parseVisualLine(bare);
-    if (!directive) return line;
-    changed = true;
-    // Blank lines around it: the Markdown is paragraphs of its own.
-    return `\n${visualMarkdown(directive, read(directive.file), options)}\n`;
-  });
-  return changed ? lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() : text;
+    if (afterVisual && !bare.trim()) continue;
+    afterVisual = false;
+    if (opener) fence = opener;
+    out.push(line);
+  }
+  if (!changed) return text;
+  while (out.length && !out[out.length - 1]!.trim()) out.pop();
+  return out.join('\n');
 }
 
 /** A reply for a one-line preview: without its visual lines (as Orca's own previews show it). */
