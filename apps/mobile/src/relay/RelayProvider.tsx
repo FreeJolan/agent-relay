@@ -38,7 +38,7 @@ type ActionRequest = WithoutReqId<
   >
 >;
 type QueryRequest = WithoutReqId<
-  Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' | 'read_image' | 'session_options' | 'set_session_option' }>
+  Extract<PhoneRequest, { type: 'list_targets' | 'session_changes' | 'read_change' | 'health' | 'read_image' | 'read_visual' | 'session_options' | 'set_session_option' }>
 >;
 /** Replies that carry the request's reqId. */
 type Reply = Extract<MacMessage, { reqId?: string }>;
@@ -112,7 +112,7 @@ export function RelayProvider({ children }: { children: ReactNode }) {
       app: `agent-relay-${Platform.OS}`,
       version: APP_VERSION,
       locale: localeRef.current,
-      features: ['rich-history'],
+      features: ['rich-history', 'visuals'],
       describeHeld: (sessionId) => {
         const held = store.history(sessionId);
         return held?.stable && held.events.length ? describeHistory(held.events) : undefined;

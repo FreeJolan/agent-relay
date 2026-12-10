@@ -155,8 +155,10 @@ export type ToolDetail =
  * Optional parts of the protocol a phone understands, sent in `hello`. The Mac leaves out what a phone
  * does not list, so older apps keep working unchanged.
  * - `rich-history`: `thinking` / `notice` events, `ToolInfo.callId/detail/truncated`, event `images`.
+ * - `visuals`: Orca chat visuals end with a link that opens the page (`agent-relay-visual:<file>`,
+ *   read with `read_visual`); without it they show only as Markdown.
  */
-export type PhoneFeature = 'rich-history';
+export type PhoneFeature = 'rich-history' | 'visuals';
 
 /** An image the Mac can send on request. `id` is opaque to the phone and only valid within its session. */
 export interface EventImage {
@@ -356,6 +358,8 @@ export type PhoneRequest =
   | { type: 'health'; reqId: string; refresh?: boolean }
   /** One image of a session, downscaled on the Mac. Answered with `image` or `error`. */
   | { type: 'read_image'; reqId: string; sessionId: string; image: ImageRef }
+  /** An HTML page an Orca chat reply shows inline (`::orca-visual{file=…}`), by its file name. */
+  | { type: 'read_visual'; reqId: string; sessionId: string; file: string }
   /** What the phone can change about a session. Answered with `session_options`. */
   | { type: 'session_options'; reqId: string; sessionId: string }
   /** Changes one session option ('plan': 'true' | 'false'). Answered with `session_options` or `error`. */
@@ -418,6 +422,11 @@ export type MacMessage =
   | { type: 'session_options'; reqId?: string; sessionId: string; options: SessionOptions }
   /** Answer to `read_image`: a JPEG data URL (at most MAX_IMAGE_EDGE px on the long side) and its size in px. */
   | { type: 'image'; reqId: string; sessionId: string; dataUrl: string; width: number; height: number }
+  /**
+   * Answer to `read_visual`: the page as written, and its images next to it (`src` as the page
+   * writes it; `path` to fetch with `read_image`, the same reference the transcript's Markdown uses).
+   */
+  | { type: 'visual'; reqId: string; sessionId: string; file: string; html: string; images: { src: string; path: string }[] }
   | { type: 'error'; reqId?: string; message: string };
 
 /** Upstash pub/sub channel the Mac daemon subscribes to. */

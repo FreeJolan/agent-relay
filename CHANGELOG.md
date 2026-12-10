@@ -2,6 +2,11 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.9.3 — 2026-12-10
+
+- **Pages that Claude shows in Orca now show on the phone**: when a reply in an Orca chat includes a page (Orca shows it inline on the desktop: screenshots, charts, tables), the phone shows its title, headings and screenshots in the conversation, and "Open the full page" shows the whole page. Web links in it open in the browser after you confirm. On an older app, the screenshots still show; for the rest it says the page is in Orca on the Mac.
+- A chat's preview in the session list no longer shows the page's raw markup line.
+
 ## 0.9.2 — 2026-12-10
 
 - **Unread counts match Orca's desktop**: a Claude chat in Orca no longer counts as unread while its turn is still running (it does once the turn ends unseen), after you stopped it, or after it was put to sleep in Orca (Sleep takes its workspace out of the desktop sidebar), unless you marked it unread yourself. A chat put to sleep counts again once a new message wakes it.

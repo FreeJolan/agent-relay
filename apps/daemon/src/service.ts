@@ -31,6 +31,7 @@ import {
   type RelayToPhone,
   type Session,
   type SessionChanges,
+  type SessionEvent,
   type SessionOptions,
   type SourceError,
 } from '@agent-relay/protocol';
@@ -56,6 +57,7 @@ import { isLocale } from '@agent-relay/i18n';
 import { errorText, LocalizedError, m, render, type Locale, type Text } from './i18n';
 import { HooksServer } from './hooks-server';
 import { IMAGE_FILE, ImageCache, resolveLinkedImage, toPhoneImage } from './images';
+import { imagePathRef, readVisual, withVisualsAsMarkdown } from './orca-visuals';
 import { OrcaRuntime, OrcaRuntimeError, type OrcaSessionOptions } from './orca-runtime';
 import { ReadState, ReadStateError } from './read-state';
 import { UploadStore, type Upload } from './uploads';
@@ -418,7 +420,7 @@ export class RelayService {
         phone.watchedGroups = undefined;
         phone.watchedSignal = undefined;
         phone.locale = isLocale(request.locale) ? request.locale : 'en';
-        phone.features = new Set(Array.isArray(request.features) ? request.features.filter((f): f is PhoneFeature => f === 'rich-history') : []);
+        phone.features = new Set(Array.isArray(request.features) ? request.features.filter((f): f is PhoneFeature => f === 'rich-history' || f === 'visuals') : []);
         if (!wasOnline) this.log('phone_online', { deviceId, app: request.app, version: request.version, locale: phone.locale });
         this.send(deviceId, {
           type: 'welcome',
@@ -457,7 +459,7 @@ export class RelayService {
           type: 'history',
           reqId: request.reqId,
           sessionId: request.sessionId,
-          events: eventsFor(phone.features, page.events),
+          events: this.shownEvents(phone, request.sessionId, page.events),
           hasMore: page.hasMore,
           ...(before !== undefined ? { before } : {}),
           ...(page.stable ? { stable: true as const } : {}),
@@ -500,6 +502,9 @@ export class RelayService {
         break;
       case 'read_image':
         await this.handleReadImage(deviceId, request);
+        break;
+      case 'read_visual':
+        this.handleReadVisual(deviceId, request);
         break;
       case 'session_options':
         await this.handleOptions(deviceId, request.reqId, request.sessionId);
@@ -737,6 +742,48 @@ export class RelayService {
         return;
       }
       throw new LocalizedError(m('error.unsupported'));
+    } catch (err) {
+      this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });
+    }
+  }
+
+  /**
+   * History as this phone shows it: Orca chat visuals (`::orca-visual{…}` lines) become Markdown,
+   * with a link to the page itself for apps that can open it.
+   */
+  private shownEvents(phone: PhoneState, sessionId: string, events: SessionEvent[]): SessionEvent[] {
+    const shown = eventsFor(phone.features, events);
+    if (!sessionId.startsWith('orca:')) return shown;
+    const nativeId = sessionId.slice('orca:'.length);
+    const options = { locale: phone.locale, canOpen: phone.features.has('visuals') };
+    const read = (file: string) => {
+      try {
+        return readVisual(nativeId, file);
+      } catch {
+        return undefined;
+      }
+    };
+    return shown.map((event) => {
+      if (event.kind !== 'assistant_msg' || !event.text) return event;
+      const text = withVisualsAsMarkdown(event.text, read, options);
+      return text === event.text ? event : { ...event, text };
+    });
+  }
+
+  /** An Orca chat visual for the phone to show: the page, and its images (fetched with `read_image`). */
+  private handleReadVisual(deviceId: string, request: Extract<PhoneRequest, { type: 'read_visual' }>): void {
+    try {
+      if (!request.sessionId.startsWith('orca:') || typeof request.file !== 'string') throw new LocalizedError(m('error.unsupported'));
+      const page = readVisual(request.sessionId.slice('orca:'.length), request.file);
+      this.send(deviceId, {
+        type: 'visual',
+        reqId: request.reqId,
+        sessionId: request.sessionId,
+        file: request.file,
+        html: page.html,
+        // Encoded as in the Markdown the transcript shows, so the phone fetches each image once.
+        images: page.images.map(({ src, path }) => ({ src, path: imagePathRef(path) })),
+      });
     } catch (err) {
       this.send(deviceId, { type: 'error', reqId: request.reqId, message: errorText(this.localeOf(deviceId), err).slice(0, 300) });
     }
@@ -1228,7 +1275,7 @@ export class RelayService {
     const page = await this.registry.read(sessionId, WATCH_HISTORY_LIMIT, undefined, phone.locale);
     if (phone.watching !== sessionId) return false; // switched meanwhile
     phone.watchedSignal = signal;
-    const events = eventsFor(phone.features, page.events);
+    const events = this.shownEvents(phone, sessionId, page.events);
     const hash = historyHash(events);
     if (!force && hash === phone.watchedHash) return false;
     phone.watchedHash = hash;

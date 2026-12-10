@@ -4,12 +4,14 @@
  * `code`, [links](url) and ![images](src). Enough for what coding agents write; no dependency.
  */
 import * as Clipboard from 'expo-clipboard';
-import { Check, Copy, Image as ImageIcon } from 'lucide-react-native';
+import { router } from 'expo-router';
+import { AppWindow, Check, ChevronRight, Copy, Image as ImageIcon } from 'lucide-react-native';
 import { createContext, Fragment, memo, useContext, useState, type ReactNode } from 'react';
 import { Image, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useT } from '../i18n';
 import { parseBlocks, splitTableRow } from '../markdown-parse';
 import { mono, radius, space, useTheme, type Theme } from '../theme';
+import { parseVisualHref } from '../visual-document';
 import { ImageThumb } from './Images';
 
 /** The session whose files relative image paths and file links refer to (images load from the Mac). */
@@ -23,6 +25,33 @@ export const MarkdownLinkContext = createContext<((href: string) => (() => void)
 
 const INLINE = /(\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)\s]+\)|\*[^*\s][^*]*\*|~~[^~]+~~)/g;
 const IMAGE_ONLY = /^\s*!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/;
+/** A paragraph that is only a link to an Orca chat visual (the Mac writes one after each visual). */
+const VISUAL_ONLY = /^\s*\[([^\]]+)\]\((agent-relay-visual:[^)\s]+)\)\s*$/;
+
+function openVisual(sessionId: string, visual: { file: string; title?: string }) {
+  router.push({ pathname: '/visual', params: { id: sessionId, file: visual.file, ...(visual.title ? { title: visual.title } : {}) } });
+}
+
+/** Opens the page an Orca reply shows inline on the desktop. */
+function VisualButton({ label, href, look }: { label: string; href: string; look: Look }) {
+  const sessionId = useContext(MarkdownSessionContext);
+  const visual = parseVisualHref(href);
+  const { t } = look;
+  if (!sessionId || !visual) return <Text style={{ color: t.muted, fontSize: look.size }}>{label}</Text>;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={() => openVisual(sessionId, visual)}
+      style={({ pressed }) => [styles.visual, { borderColor: t.line, backgroundColor: pressed ? t.pressed : t.raised }]}
+    >
+      <AppWindow size={18} color={t.accent} />
+      <Text style={{ flex: 1, color: t.text, fontSize: look.size - 1, fontWeight: '600' }} numberOfLines={1}>
+        {label}
+      </Text>
+      <ChevronRight size={18} color={t.muted} />
+    </Pressable>
+  );
+}
 
 interface Look {
   t: Theme;
@@ -34,6 +63,7 @@ interface Look {
 /** Inline spans; **bold**, *italic* and ~~strike~~ may contain other spans (`code`, links). */
 function useInlineNodes(look: Look) {
   const openerFor = useContext(MarkdownLinkContext);
+  const sessionId = useContext(MarkdownSessionContext);
   const tr = useT();
   const { t } = look;
   const codeStyle = [styles.inlineCode, { backgroundColor: t.code, color: t.text, fontSize: look.size - 2 }];
@@ -77,6 +107,14 @@ function useInlineNodes(look: Look) {
           );
         }
         const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
+        const visual = link && sessionId ? parseVisualHref(link[2]!) : undefined;
+        if (visual) {
+          return (
+            <Text key={key} style={{ color: t.accent }} onPress={() => openVisual(sessionId!, visual)}>
+              {render(link![1]!, `${key}.`)}
+            </Text>
+          );
+        }
         if (link && /^https?:\/\//.test(link[2]!)) {
           return (
             <Text key={key} style={{ color: t.accent }} onPress={() => void Linking.openURL(link[2]!)}>
@@ -259,6 +297,8 @@ export const Markdown = memo(function Markdown({ text, size = 'chat', faint }: {
           case 'para': {
             const image = IMAGE_ONLY.exec(block.text);
             if (image) return <BlockImage key={i} src={image[2]!} alt={image[1] ?? ''} look={look} />;
+            const visual = VISUAL_ONLY.exec(block.text);
+            if (visual) return <VisualButton key={i} label={visual[1]!} href={visual[2]!} look={look} />;
             return <Inline key={i} look={look} text={block.text} />;
           }
         }
@@ -282,4 +322,5 @@ const styles = StyleSheet.create({
   rule: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
   remote: { flexDirection: 'row', alignItems: 'center', gap: space.md, padding: space.md, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth },
   remoteImage: { width: '100%', maxHeight: 360, borderRadius: radius.control },
+  visual: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingHorizontal: space.md, paddingVertical: 10, borderRadius: radius.control, borderWidth: StyleSheet.hairlineWidth, borderCurve: 'continuous', alignSelf: 'flex-start', maxWidth: '100%' },
 });
