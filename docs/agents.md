@@ -29,11 +29,13 @@ The Antigravity desktop app must be running for sending, stopping and new tasks;
 - **Stop:** `CancelCascadeInvocation` on the app's language server, the same call as its stop button.
 - **Artifacts:** the conversation's Markdown documents and browser screenshots (images are downscaled to 1080 px JPEG).
 - **Images** you uploaded and screenshots its steps took show in the conversation, like Claude's; so do the model's reasoning and which model answered.
-- **Read and unread:** Antigravity has no read state, so the daemon keeps one in `~/.agent-relay/read-state.json`: a conversation is unread when it changed after a phone last opened it (or was marked unread). Conversations from before the first run count as read. Codex threads work the same way.
+- **Read and unread:** Antigravity's own state, so the phone and the desktop agree. The app keeps it per conversation in `~/.gemini/antigravity/annotations/<id>.pbtxt` (`last_user_view_time`, set whenever the conversation is on screen; `marked_as_unread`; `archived`), and the daemon applies the app's rule: unread when marked unread, or changed (in whole seconds) after it was last viewed. Archived conversations, ones still finishing background work (`not_fully_idle` in the summaries database) and proactive suggestions nobody acted on don't count. The phone changes it the way the desktop does, through the app's `UpdateConversationAnnotations`: a conversation open on the phone is recorded as viewed (up to what the phone was sent, and when it leaves the conversation or goes to the background), opening one marked unread marks it read, and marking read or unread does what the app's menu does. While Antigravity is closed, these changes wait in `~/.agent-relay/read-state.json` and are handed over once it runs, unless the conversation's marks changed in the app since.
 
 ## Codex desktop (read-only)
 
 The 40 most recently updated threads from `~/.codex/session_index.jsonl`, with their history from the rollout files in `~/.codex/sessions/` (including images pasted into a thread), the status from the last `task_started` / `task_complete`, and changes for the thread's folder when it is a git repository.
+
+Codex has no read state of its own, so the daemon keeps one in `~/.agent-relay/read-state.json`: a thread is unread when it changed after a phone last opened it (or was marked unread). Threads from before the first run count as read.
 
 Posting into a Codex thread would be possible: `codex queue --thread <id> --message <text>` puts a message on the thread's queue, and whichever app server next loads the thread runs it. It is not built because a turn run while the desktop app is closed would run headless with the thread's own permissions.
 

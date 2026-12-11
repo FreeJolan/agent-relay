@@ -6,23 +6,64 @@ import { deflateSync } from 'node:zlib';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { Session } from '@agent-relay/protocol';
 import { base64ImageSize, fileImageSize, imageSize } from './image-size';
+import { AntigravityMarkError, applyChange, NO_MARK, type AnnotationChange, type AntigravityMark } from './antigravity-read';
 import { OrcaRuntimeError, type OrcaRuntime } from './orca-runtime';
-import { ReadState, ReadStateError, shownUnread, sleepingOrcaChats } from './read-state';
+import { ReadState, ReadStateError, shownUnread, sleepingOrcaChats, type AntigravityReadSource } from './read-state';
 
 const dir = mkdtempSync(join(tmpdir(), 'ar-read-'));
 /** No Orca chat asleep (and no reading the real Orca's database in tests). */
 const awake = () => new Set<string>();
+/** No Antigravity read state (and no reading the real one in tests). */
+const noAg: AntigravityReadSource = { marks: { current: () => undefined, expect: () => () => {} }, mark: async () => {} };
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const session = (id: string, lastActivityAt: number, source: Session['source'] = 'antigravity'): Session => ({
+const session = (id: string, lastActivityAt: number, source: Session['source'] = 'codex'): Session => ({
   id,
   source,
-  agent: source === 'orca' ? 'claude' : 'antigravity',
+  agent: source === 'orca' ? 'claude' : source,
   surface: 'chat',
   title: id,
   status: 'idle',
   lastActivityAt,
 });
+
+/**
+ * A stand-in for Antigravity: its marks (files, and when each was written) and the app, which
+ * records changes while `running`.
+ */
+function fakeAntigravity(files: Record<string, Partial<AntigravityMark>> = {}, busy: string[] = []) {
+  const calls: { ids: string[]; change: AnnotationChange }[] = [];
+  const expected = new Map<string, AntigravityMark>();
+  const changedAt: Record<string, number> = {};
+  const state = { running: true, refuse: undefined as AntigravityMarkError | undefined, clock: 0, during: undefined as (() => void) | undefined };
+  const full = (m: Partial<AntigravityMark> = {}): AntigravityMark => ({ ...NO_MARK, ...m });
+  const source: AntigravityReadSource = {
+    marks: {
+      current: () => {
+        const byId = new Map(Object.entries(files).map(([id, m]) => [id, full(m)]));
+        for (const [id, m] of expected) byId.set(id, m);
+        return { byId, changedAt: new Map(Object.entries(changedAt)), busy: new Set(busy) };
+      },
+      expect: (id, change) => {
+        expected.set(id, applyChange(expected.get(id) ?? full(files[id]), change));
+        return () => expected.delete(id);
+      },
+    },
+    mark: async (ids, change) => {
+      calls.push({ ids, change });
+      state.during?.();
+      if (!state.running) throw new AntigravityMarkError('Antigravity is not running', 'unavailable');
+      if (state.refuse) throw state.refuse;
+      // The app writes the files; what the phone expected is superseded.
+      for (const id of ids) {
+        files[id] = applyChange(full(files[id]), change);
+        changedAt[id] = state.clock;
+        expected.delete(id);
+      }
+    },
+  };
+  return { source, calls, state, files, changedAt };
+}
 
 /** A stand-in for Orca's runtime RPC that records calls. */
 function fakeOrca(ps: unknown, failSetRead?: OrcaRuntimeError) {
@@ -44,25 +85,25 @@ function fakeOrca(ps: unknown, failSetRead?: OrcaRuntimeError) {
 describe('read state', () => {
   it('counts sessions from before the first run as read, newer activity as unread', () => {
     let now = 1_000;
-    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'a.json'), () => now, awake);
-    expect(state.apply([session('antigravity:old', 900)])[0]!.unread).toBeUndefined();
+    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'a.json'), () => now, awake, noAg);
+    expect(state.apply([session('codex:old', 900)])[0]!.unread).toBeUndefined();
     now = 2_000;
-    const [fresh] = state.apply([session('antigravity:new', 1_500)]);
+    const [fresh] = state.apply([session('codex:new', 1_500)]);
     expect(fresh!.unread).toBe(true);
   });
 
   it('marks read and unread, and remembers it across restarts', async () => {
     let now = 1_000;
     const file = join(dir, 'b.json');
-    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
-    const s = session('antigravity:x', 1_500);
+    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake, noAg);
+    const s = session('codex:x', 1_500);
     now = 2_000;
     await state.mark(s, true);
     expect(state.isUnread(s)).toBe(false);
     await state.mark(s, false);
     expect(state.isUnread(s)).toBe(true);
     state.flush();
-    const again = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
+    const again = new ReadState(fakeOrca({}).runtime, file, () => now, awake, noAg);
     expect(again.isUnread(s)).toBe(true);
     await again.mark(s, true);
     expect(again.isUnread({ ...s, lastActivityAt: 1_900 })).toBe(false);
@@ -74,9 +115,9 @@ describe('read state', () => {
 
   it('never shows a session open on a phone as unread, and moves its mark along', () => {
     let now = 1_000;
-    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'e.json'), () => now, awake);
+    const state = new ReadState(fakeOrca({}).runtime, join(dir, 'e.json'), () => now, awake, noAg);
     now = 3_000;
-    const s = session('antigravity:open', 2_000);
+    const s = session('codex:open', 2_000);
     expect(state.apply([s], new Set([s.id]))[0]!.unread).toBeUndefined();
     // Closed again: what arrived while it was open stays read.
     expect(state.apply([s])[0]!.unread).toBeUndefined();
@@ -87,7 +128,7 @@ describe('read state', () => {
     const pane = 'structured-agent-session-abc:1234';
     const ps = { worktrees: [{ agents: [{ paneKey: pane, orcaSessionId: 'abc', activity: { listed: true, unread: true, sortAt: 1_700 } }, { paneKey: 'tab:9', orcaSessionId: null, activity: { listed: false } }] }] };
     const { runtime, calls } = fakeOrca(ps);
-    const state = new ReadState(runtime, join(dir, 'c.json'), Date.now, awake);
+    const state = new ReadState(runtime, join(dir, 'c.json'), Date.now, awake, noAg);
     const chat = session('orca:abc', 1_700, 'orca');
     expect(state.isUnread(chat)).toBe(false); // nothing known before the first refresh
     expect(await state.refreshOrca()).toBe(true);
@@ -120,7 +161,7 @@ describe('read state', () => {
         return method === 'worktree.ps' ? ps : method === 'agentActivity.marks' ? marks : { applied: true };
       },
     } as unknown as OrcaRuntime;
-    const state = new ReadState(runtime, join(dir, 'f.json'), Date.now, awake);
+    const state = new ReadState(runtime, join(dir, 'f.json'), Date.now, awake, noAg);
     await state.refreshOrca();
     const unread = (id: string) => state.isUnread(session(`orca:${id}`, 0, 'orca'));
     expect([unread('done-unseen'), unread('done-seen'), unread('idle'), unread('manual')]).toEqual([true, false, false, true]);
@@ -139,7 +180,7 @@ describe('read state', () => {
         return { epoch: 'e', revision: 1 };
       },
     } as unknown as OrcaRuntime;
-    const state = new ReadState(runtime, join(dir, 'g.json'), () => 5_000, awake);
+    const state = new ReadState(runtime, join(dir, 'g.json'), () => 5_000, awake, noAg);
     await state.refreshOrca();
     const chat = session('orca:abc', 2_000, 'orca');
     await state.mark(chat, false);
@@ -151,13 +192,13 @@ describe('read state', () => {
   it('keeps marks of a source that failed to list, and Orca dots when Orca is only slow', async () => {
     let now = 1_000;
     const file = join(dir, 'h.json');
-    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake);
+    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake, noAg);
     now = 2_000;
-    await state.mark(session('antigravity:kept', 1_500), true);
-    state.prune([], new Set(['antigravity']));
-    expect(state.isUnread(session('antigravity:kept', 1_900))).toBe(false);
+    await state.mark(session('codex:kept', 1_500), true);
+    state.prune([], new Set(['codex']));
+    expect(state.isUnread(session('codex:kept', 1_900))).toBe(false);
     state.prune([]);
-    expect(state.isUnread(session('antigravity:kept', 1_900))).toBe(true);
+    expect(state.isUnread(session('codex:kept', 1_900))).toBe(true);
 
     let slow = false;
     const ps = { worktrees: [{ agents: [{ paneKey: 'p', orcaSessionId: 'abc', activity: { unread: true } }] }] };
@@ -167,7 +208,7 @@ describe('read state', () => {
         return ps;
       },
     } as unknown as OrcaRuntime;
-    const orca = new ReadState(runtime, join(dir, 'i.json'), Date.now, awake);
+    const orca = new ReadState(runtime, join(dir, 'i.json'), Date.now, awake, noAg);
     await orca.refreshOrca();
     slow = true;
     expect(await orca.refreshOrca()).toBe(false);
@@ -189,7 +230,7 @@ describe('read state', () => {
       },
     } as unknown as OrcaRuntime;
     const asleep = new Set(['asleep-done', 'asleep-manual', 'asleep-asking']);
-    const state = new ReadState(runtime, join(dir, 'j.json'), Date.now, () => asleep);
+    const state = new ReadState(runtime, join(dir, 'j.json'), Date.now, () => asleep, noAg);
     await state.refreshOrca();
     const unread = (id: string) => state.isUnread(session(`orca:${id}`, 0, 'orca'));
     expect(['awake-done', 'running', 'asleep-done', 'asleep-manual', 'asleep-asking', 'running-manual'].map(unread)).toEqual([true, false, false, true, true, true]);
@@ -210,7 +251,7 @@ describe('read state', () => {
     expect(shownUnread(false, 'done', false, true)).toBe(false);
     const ps = { worktrees: [{ agents: [{ paneKey: 'p', orcaSessionId: 'abc', activity: { unread: true, status: 'done' } }] }] };
     // fakeOrca refuses agentActivity.marks: the published verdict is enough.
-    const state = new ReadState(fakeOrca(ps).runtime, join(dir, 'k.json'), Date.now, awake);
+    const state = new ReadState(fakeOrca(ps).runtime, join(dir, 'k.json'), Date.now, awake, noAg);
     await state.refreshOrca();
     expect(state.isUnread(session('orca:abc', 1, 'orca'))).toBe(true);
   });
@@ -235,10 +276,176 @@ describe('read state', () => {
 
   it("explains that Orca marks unread only with its window open", async () => {
     const ps = { worktrees: [{ agents: [{ paneKey: 'p', orcaSessionId: 'abc', activity: { unread: false } }] }] };
-    const state = new ReadState(fakeOrca(ps, new OrcaRuntimeError('agentActivity.setRead: no window', 'agent_activity_needs_desktop_window')).runtime, join(dir, 'd.json'), Date.now, awake);
+    const state = new ReadState(fakeOrca(ps, new OrcaRuntimeError('agentActivity.setRead: no window', 'agent_activity_needs_desktop_window')).runtime, join(dir, 'd.json'), Date.now, awake, noAg);
     await state.refreshOrca();
     await expect(state.mark(session('orca:abc', 1, 'orca'), false)).rejects.toMatchObject({ reason: 'needs_desktop' });
     await expect(state.mark(session('orca:other', 1, 'orca'), true)).rejects.toBeInstanceOf(ReadStateError);
+  });
+});
+
+describe('Antigravity read state', () => {
+  const ag = (id: string, lastActivityAt: number) => session(`antigravity:${id}`, lastActivityAt, 'antigravity');
+  const T = 1_800_000_000_000;
+  const state = (source: AntigravityReadSource, file: string, now: () => number = () => T) => new ReadState(fakeOrca({}).runtime, join(dir, file), now, awake, source);
+
+  it("follows Antigravity's own marks and rule", () => {
+    const { source } = fakeAntigravity(
+      { seen: { viewedAt: T + 2_000 }, changed: { viewedAt: T - 1 }, manual: { viewedAt: T + 9_000, markedUnread: true }, busy: { viewedAt: 0 }, archived: { hidden: true } },
+      ['busy'],
+    );
+    const read = state(source, 'ag-a.json');
+    const ids = ['seen', 'changed', 'manual', 'busy', 'archived', 'never'];
+    const shown = read.apply(ids.map((id) => ag(id, T + 1_000)));
+    expect(shown.map((s) => Boolean(s.unread))).toEqual([false, true, true, false, false, true]);
+    // Open on a phone: not unread there.
+    expect(read.apply([ag('changed', T + 1_000)], new Set(['antigravity:changed']))[0]!.unread).toBeUndefined();
+    // Changed since viewed, whatever else holds (busy, marked unread).
+    expect(ids.map((id) => read.unseen(ag(id, T + 1_000)))).toEqual([false, true, false, true, true, true]);
+    // No read state from Antigravity at all: nothing to go by.
+    const none = state(noAg, 'ag-b.json');
+    expect([none.isUnread(ag('never', T)), none.unseen(ag('never', T))]).toEqual([false, false]);
+  });
+
+  it('records views and marks the way the app does', async () => {
+    const { source, calls } = fakeAntigravity({ x: { viewedAt: T - 5_000 }, flagged: { viewedAt: T - 5_000, markedUnread: true } });
+    const read = state(source, 'ag-c.json');
+    const x = ag('x', T - 1_000);
+    expect(read.isUnread(x)).toBe(true);
+    await read.mark(x, true);
+    expect(calls.at(-1)).toEqual({ ids: ['x'], change: { viewedAt: T, markedUnread: false } });
+    expect(read.isUnread(x)).toBe(false);
+    await read.mark(x, false);
+    expect(calls.at(-1)).toEqual({ ids: ['x'], change: { markedUnread: true } });
+    expect(read.isUnread(x)).toBe(true);
+
+    // While open on a phone, views leave "marked unread" alone, as on the desktop.
+    const flagged = ag('flagged', T - 1_000);
+    expect(read.unseen(flagged)).toBe(true);
+    await read.viewed(flagged, T - 1_000);
+    expect(calls.at(-1)).toEqual({ ids: ['flagged'], change: { viewedAt: T - 1_000 } });
+    expect([read.unseen(flagged), read.isUnread(flagged)]).toEqual([false, true]);
+    // Opening one marked unread marks it read, as opening it in the app does; others are left alone.
+    const before = calls.length;
+    expect(await read.opened(flagged)).toBe(true);
+    expect(calls.at(-1)).toEqual({ ids: ['flagged'], change: { viewedAt: T, markedUnread: false } });
+    expect(read.isUnread(flagged)).toBe(false);
+    expect(await read.opened(flagged)).toBe(false);
+    expect(await read.opened(session('codex:c', T))).toBe(false);
+    expect(calls.length).toBe(before + 1);
+  });
+
+  it('keeps changes while Antigravity is closed and hands them over once it runs', async () => {
+    const file = 'ag-d.json';
+    let now = T;
+    const { source, calls, state: app } = fakeAntigravity({ x: { viewedAt: T - 5_000 } });
+    app.running = false;
+    const read = state(source, file, () => now);
+    const x = ag('x', T - 1_000);
+    await read.mark(x, false);
+    now = T + 10;
+    await read.viewed(x, T - 1_000);
+    expect([read.isUnread(x), read.unseen(x)]).toEqual([true, false]);
+    read.flush();
+    // Merged, in the order they were made.
+    expect(JSON.parse(readFileSync(join(dir, file), 'utf8')).antigravity).toEqual({ 'antigravity:x': { markedUnread: true, viewedAt: T - 1_000, at: T + 10 } });
+
+    // Restarted daemon, app still closed.
+    const again = state(source, file, () => T + 60_000);
+    expect(again.isUnread(x)).toBe(true);
+    expect(await again.flushAntigravity()).toBe(false);
+    // Failing on its side right after it starts: kept for another try.
+    app.running = true;
+    app.refuse = new AntigravityMarkError('HTTP 503', 'failing');
+    expect(await again.flushAntigravity()).toBe(false);
+    app.refuse = undefined;
+    expect(await again.flushAntigravity()).toBe(true);
+    expect(calls.at(-1)).toEqual({ ids: ['x'], change: { markedUnread: true, viewedAt: T - 1_000 } });
+    expect([again.isUnread(x), again.unseen(x)]).toEqual([true, false]);
+    expect(await again.flushAntigravity()).toBe(false);
+    again.flush();
+    expect(JSON.parse(readFileSync(join(dir, file), 'utf8')).antigravity).toEqual({});
+  });
+
+  it('drops a waiting change the desktop overtook or the app refuses', async () => {
+    const { source, calls, state: app, changedAt, files } = fakeAntigravity({ desk: { viewedAt: T - 5_000 }, gone: {}, ok: {} });
+    app.running = false;
+    const read = state(source, 'ag-e.json');
+    for (const id of ['desk', 'gone', 'ok']) await read.mark(ag(id, T - 1_000), false);
+    // `desk` was viewed on the desktop after the phone's change.
+    files.desk = { viewedAt: T + 1 };
+    changedAt.desk = T + 1;
+    app.running = true;
+    app.during = () => {
+      app.refuse = calls.at(-1)!.ids[0] === 'gone' ? new AntigravityMarkError('not found', 'not_found') : undefined;
+    };
+    expect(await read.flushAntigravity()).toBe(true);
+    expect(calls.slice(3).map((c) => c.ids[0])).toEqual(['gone', 'ok']);
+    expect(read.isUnread(ag('desk', T - 1_000))).toBe(false); // the desktop's state stands
+    expect(read.isUnread(ag('gone', T - 1_000))).toBe(true); // `gone` has no read state left (its own file: none)
+    expect(await read.flushAntigravity()).toBe(false);
+  });
+
+  it('keeps a change made while an earlier one goes over, and sends it next', async () => {
+    let now = T;
+    const { source, calls, state: app } = fakeAntigravity({ x: { viewedAt: T - 5_000 } });
+    app.running = false;
+    const read = state(source, 'ag-h.json', () => now);
+    const x = ag('x', T - 1_000);
+    await read.mark(x, true);
+    app.running = true;
+    now = T + 100;
+    // The phone marks it unread (at T+100) while the waiting "read" goes over; the app writes its
+    // file for that at T+101 and answers at T+102.
+    app.clock = T + 101;
+    app.during = () => {
+      void read.mark(x, false);
+      now = T + 102;
+    };
+    expect(await read.flushAntigravity()).toBe(true);
+    app.during = undefined;
+    expect(read.isUnread(x)).toBe(true);
+    expect(await read.flushAntigravity()).toBe(true);
+    // (The first try, while the app was closed, then what went over.)
+    expect(calls.slice(1).map((c) => c.change)).toEqual([{ viewedAt: T, markedUnread: false }, { markedUnread: true }]);
+    expect(read.isUnread(x)).toBe(true);
+  });
+
+  it('goes on past a change the app keeps failing on, and gives that one up after a few rounds', async () => {
+    const { source, calls, state: app } = fakeAntigravity({ bad: {}, good: {} });
+    app.running = false;
+    const read = state(source, 'ag-i.json');
+    await read.mark(ag('bad', T - 1_000), false);
+    await read.mark(ag('good', T - 1_000), false);
+    app.running = true;
+    app.during = () => {
+      app.refuse = calls.at(-1)!.ids[0] === 'bad' ? new AntigravityMarkError('HTTP 500', 'failing') : undefined;
+    };
+    expect(await read.flushAntigravity()).toBe(true);
+    expect(calls.slice(2).map((c) => c.ids[0])).toEqual(['bad', 'good']);
+    for (let i = 0; i < 6; i++) await read.flushAntigravity();
+    // Five tries in all, then it is given up.
+    expect(calls.filter((c) => c.ids[0] === 'bad').length).toBe(1 + 5);
+    expect(read.isUnread(ag('bad', T - 1_000))).toBe(true); // never viewed: unread by the app's own rule
+    read.flush();
+    expect(JSON.parse(readFileSync(join(dir, 'ag-i.json'), 'utf8')).antigravity).toEqual({});
+  });
+
+  it('reports a refused mark and shows the state as it was', async () => {
+    const { source, state: app } = fakeAntigravity({ x: { viewedAt: T - 5_000 } });
+    app.refuse = new AntigravityMarkError('HTTP 400', 'failed');
+    const read = state(source, 'ag-f.json');
+    await expect(read.mark(ag('x', T - 1_000), true)).rejects.toBeInstanceOf(ReadStateError);
+    expect(read.isUnread(ag('x', T - 1_000))).toBe(true);
+  });
+
+  it('forgets the Antigravity marks older versions kept here (its own state counts now)', () => {
+    const file = join(dir, 'ag-g.json');
+    writeFileSync(file, JSON.stringify({ baseline: 1, read: { 'antigravity:x': T * 2, 'codex:y': T * 2 }, unread: { 'antigravity:z': true } }));
+    const read = new ReadState(fakeOrca({}).runtime, file, () => T, awake, fakeAntigravity().source);
+    expect(read.isUnread(ag('x', T))).toBe(true);
+    expect(read.isUnread(session('codex:y', T))).toBe(false);
+    read.flush();
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ baseline: 1, read: { 'codex:y': T * 2 }, unread: {}, antigravity: {} });
   });
 });
 
