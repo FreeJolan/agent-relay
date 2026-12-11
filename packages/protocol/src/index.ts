@@ -49,8 +49,9 @@ export interface Session {
   /** Something the agent is waiting on that the phone can answer. Overrides `status`. */
   pending?: PendingInteraction;
   /**
-   * The agent did something nobody has looked at yet. Orca chats: Orca's own unread state (reading
-   * on the desktop or the phone clears it for both). Other sources: since a phone last opened it.
+   * The agent did something nobody has looked at yet. Orca chats and Antigravity conversations: the
+   * app's own unread state (reading on the desktop or the phone clears it for both). Codex: since a
+   * phone last opened it.
    */
   unread?: true;
 }

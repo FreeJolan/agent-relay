@@ -1,4 +1,4 @@
-export const DAEMON_VERSION = '0.9.3';
+export const DAEMON_VERSION = '0.9.4';
 /** `orca agent list / read / send` shipped in Orca 1.4.290. */
 export const MIN_ORCA_VERSION = '1.4.290';
 

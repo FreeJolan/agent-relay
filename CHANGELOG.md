@@ -2,6 +2,10 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.9.4 — 2026-12-11
+
+- **Antigravity's unread conversations match the desktop**: the phone now goes by Antigravity's own read state instead of keeping its own. A conversation you read in Antigravity on the Mac is no longer unread on the phone, and reading one on the phone, or marking it read or unread, does the same in Antigravity. Conversations count the way Antigravity counts them: archived ones and ones still finishing work in the background don't. While Antigravity is closed, what you do on the phone is passed on once it opens.
+
 ## 0.9.3 — 2026-12-10
 
 - **Pages that Claude shows in Orca now show on the phone**: when a reply in an Orca chat includes a page (Orca shows it inline on the desktop: screenshots, charts, tables), the phone shows its title, headings and screenshots in the conversation, and "Open the full page" shows the whole page. Web links in it open in the browser after you confirm. On an older app, the screenshots still show; for the rest it says the page is in Orca on the Mac.

@@ -7,9 +7,13 @@
  *   stopped), and nothing in a chat put to sleep (Orca's Sleep, which also takes its workspace out
  *   of the sidebar) unless it was marked unread by hand. Reading a chat on the phone calls `agentActivity.setRead`, as Orca's own mobile app does,
  *   so the desktop's dot goes too.
- * - Everything else (Antigravity and Codex have no read state of their own): a read mark per
- *   session kept here; a session is unread when its activity is newer than the mark. Sessions
- *   from before the first run count as read.
+ * - Antigravity: the app's own state and rule (antigravity-read.ts). A conversation open on the
+ *   phone is recorded as viewed in Antigravity, as one on the desktop's screen is (and opening one
+ *   marked unread marks it read, as there), so its dot goes on the desktop too; marking it read or
+ *   unread does what the app's own menu does. While the app is closed, these changes wait here
+ *   until it runs again.
+ * - Codex has no read state of its own: a read mark per session kept here; a session is unread
+ *   when its activity is newer than the mark. Sessions from before the first run count as read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,6 +21,18 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Session } from '@agent-relay/protocol';
 import { readOnlyDbUri, statToken } from './adapters/types';
+import {
+  AntigravityMarkError,
+  AntigravityReadMarks,
+  antigravityUnread,
+  applyChange,
+  changedSinceViewed,
+  markAntigravity,
+  NO_MARK,
+  type AnnotationChange,
+  type AntigravityMark,
+  type AntigravityMarks,
+} from './antigravity-read';
 import { homeDir } from './config';
 import { OrcaRuntime, OrcaRuntimeError } from './orca-runtime';
 
@@ -35,7 +51,27 @@ interface LocalMarks {
   read: Record<string, number>;
   /** Marked unread by hand, until read again. */
   unread: Record<string, true>;
+  /**
+   * Antigravity: changes made while the app was closed (session id → the changes merged, and when
+   * the last was made), until it takes them.
+   */
+  antigravity: Record<string, WaitingChange>;
 }
+
+type WaitingChange = AnnotationChange & { at: number; /** Times the app failed on it. */ tries?: number };
+
+/** A waiting change the app keeps failing on (5xx) is given up after this many rounds. */
+const MAX_TRIES = 5;
+
+/** Antigravity's read state: its marks, and how to change them (replaceable in tests). */
+export interface AntigravityReadSource {
+  marks: Pick<AntigravityReadMarks, 'current' | 'expect'>;
+  mark: (conversationIds: string[], change: AnnotationChange) => Promise<void>;
+}
+
+/** Sources that keep their own read state (the rest are tracked in `LocalMarks.read`). */
+const OWN_STATE = new Set<Session['source']>(['orca', 'antigravity']);
+const AG_PREFIX = 'antigravity:';
 
 interface PsAgent {
   paneKey?: string;
@@ -153,6 +189,7 @@ export class ReadState {
     private readonly file = join(homeDir, 'read-state.json'),
     private readonly now: () => number = Date.now,
     private readonly sleeping: () => ReadonlySet<string> = sleepingOrcaChats(),
+    private readonly antigravity: AntigravityReadSource = { marks: new AntigravityReadMarks(), mark: markAntigravity },
   ) {
     this.local = this.load();
   }
@@ -162,13 +199,14 @@ export class ReadState {
    * being read as things arrive: never unread (their marks move along; Orca's are set by the caller).
    */
   apply(sessions: Session[], viewing: ReadonlySet<string> = new Set()): Session[] {
+    const ag = this.antigravityMarks();
     return sessions.map((session) => {
-      if (viewing.has(session.id) && session.source !== 'orca' && this.isUnread(session)) {
+      if (viewing.has(session.id) && !OWN_STATE.has(session.source) && this.isUnread(session)) {
         this.local.read[session.id] = Math.max(this.now(), session.lastActivityAt);
         delete this.local.unread[session.id];
         this.scheduleSave();
       }
-      const unread = !viewing.has(session.id) && this.isUnread(session);
+      const unread = !viewing.has(session.id) && this.unreadOf(session, ag);
       if (unread === Boolean(session.unread)) return session;
       if (unread) return { ...session, unread: true as const };
       const { unread: _drop, ...rest } = session;
@@ -177,7 +215,18 @@ export class ReadState {
   }
 
   isUnread(session: Session): boolean {
+    return this.unreadOf(session, session.source === 'antigravity' ? this.antigravityMarks() : undefined);
+  }
+
+  /** `ag`: Antigravity's marks (read once for a whole list). */
+  private unreadOf(session: Session, ag: AntigravityMarks | undefined): boolean {
     if (session.source === 'orca') return this.orcaPane(session)?.unread ?? false;
+    if (session.source === 'antigravity') {
+      // Antigravity keeps no read state here: nothing to go by.
+      if (!ag) return false;
+      const id = session.id.slice(AG_PREFIX.length);
+      return antigravityUnread(session.lastActivityAt, this.antigravityMark(session.id, ag), ag.busy.has(id));
+    }
     if (this.local.unread[session.id]) return true;
     return session.lastActivityAt > Math.max(this.local.baseline, this.local.read[session.id] ?? 0);
   }
@@ -239,8 +288,41 @@ export class ReadState {
     return this.refreshing;
   }
 
-  /** Marks one session read (`read`) or unread, in Orca too for Orca sessions. */
+  /**
+   * An Antigravity conversation changed since it was last viewed (on the desktop or a phone),
+   * whatever else its unread state says (marked unread, archived, busy).
+   */
+  unseen(session: Session): boolean {
+    if (session.source !== 'antigravity') return false;
+    const ag = this.antigravityMarks();
+    return Boolean(ag) && changedSinceViewed(session.lastActivityAt, this.antigravityMark(session.id, ag!).viewedAt);
+  }
+
+  /**
+   * An Antigravity conversation was just opened on a phone. Marked unread, it is marked read, as
+   * opening it in the app does; otherwise its view goes on being recorded (`viewed`). True when it
+   * was marked.
+   */
+  async opened(session: Session): Promise<boolean> {
+    if (session.source !== 'antigravity') return false;
+    const ag = this.antigravityMarks();
+    if (!ag || !this.antigravityMark(session.id, ag).markedUnread) return false;
+    await this.mark(session, true);
+    return true;
+  }
+
+  /**
+   * Records that an Antigravity conversation was on a phone's screen up to `at`, as Antigravity
+   * does for one on the desktop's. One marked unread while it is open stays so (until opened again).
+   */
+  viewed(session: Session, at = this.now()): Promise<void> {
+    if (session.source !== 'antigravity') return Promise.resolve();
+    return this.changeAntigravity(session.id, { viewedAt: at });
+  }
+
+  /** Marks one session read (`read`) or unread, in Orca or Antigravity too for theirs. */
   async mark(session: Session, read: boolean): Promise<void> {
+    if (session.source === 'antigravity') return this.changeAntigravity(session.id, read ? { viewedAt: this.now(), markedUnread: false } : { markedUnread: true });
     if (session.source === 'orca') {
       const pane = this.orcaPane(session);
       if (!pane) throw new ReadStateError('Orca does not list this session', this.orcaKnown ? 'failed' : 'orca_unavailable');
@@ -295,13 +377,113 @@ export class ReadState {
   }
 
   /**
+   * Tells Antigravity (shown at once; Antigravity's files confirm it). While the app is closed, or
+   * changes made then still wait, the change waits with them and goes over in `flushAntigravity`.
+   */
+  private async changeAntigravity(sessionId: string, change: AnnotationChange): Promise<void> {
+    const waiting = this.local.antigravity[sessionId];
+    if (!waiting && (await this.sendAntigravity(sessionId, change)) === 'sent') return;
+    const tries = this.local.antigravity[sessionId]?.tries;
+    // Queued behind the earlier ones (the order they were made in), or the app is closed.
+    const now = this.local.antigravity[sessionId];
+    this.local.antigravity[sessionId] = {
+      ...now,
+      ...change,
+      ...(change.viewedAt !== undefined && now?.viewedAt !== undefined ? { viewedAt: Math.max(now.viewedAt, change.viewedAt) } : {}),
+      at: this.now(),
+      ...(tries ? { tries } : {}),
+    };
+    this.scheduleSave();
+  }
+
+  /** 'closed': the app is not running or did not answer; 'failing': it failed on its side; a refusal throws. */
+  private async sendAntigravity(sessionId: string, change: AnnotationChange): Promise<'sent' | 'closed' | 'failing'> {
+    const id = sessionId.slice(AG_PREFIX.length);
+    const undo = this.antigravity.marks.expect(id, change);
+    try {
+      await this.antigravity.mark([id], change);
+      return 'sent';
+    } catch (err) {
+      undo();
+      if (err instanceof AntigravityMarkError && err.reason === 'unavailable') return 'closed';
+      if (err instanceof AntigravityMarkError && err.reason === 'failing') return 'failing';
+      throw new ReadStateError(err instanceof Error ? err.message : String(err), 'failed');
+    }
+  }
+
+  /**
+   * Hands changes made while Antigravity was closed over to it. Changes it has since overtaken (its
+   * marks of that conversation were written after them: viewed or marked on the desktop) are
+   * dropped, and so are ones it refuses. True when any went over.
+   */
+  async flushAntigravity(): Promise<boolean> {
+    if (Object.keys(this.local.antigravity).length === 0) return false;
+    const ag = this.antigravityMarks();
+    let handed = false;
+    const drop = (sessionId: string, entry: WaitingChange) => {
+      if (this.local.antigravity[sessionId] !== entry) return; // changed meanwhile: keep the newer
+      delete this.local.antigravity[sessionId];
+      this.scheduleSave();
+    };
+    for (const sessionId of Object.keys(this.local.antigravity)) {
+      const entry = this.local.antigravity[sessionId];
+      if (!entry) continue;
+      const id = sessionId.slice(AG_PREFIX.length);
+      if ((ag?.changedAt.get(id) ?? 0) > entry.at) {
+        drop(sessionId, entry);
+        continue;
+      }
+      const own = ag?.byId.get(id);
+      const change: AnnotationChange = {
+        ...(entry.markedUnread !== undefined ? { markedUnread: entry.markedUnread } : {}),
+        // Never set the view time back.
+        ...(entry.viewedAt !== undefined && entry.viewedAt > (own?.viewedAt ?? 0) ? { viewedAt: entry.viewedAt } : {}),
+      };
+      if (change.markedUnread === undefined && change.viewedAt === undefined) {
+        drop(sessionId, entry);
+        continue;
+      }
+      let result: 'sent' | 'closed' | 'failing';
+      try {
+        result = await this.sendAntigravity(sessionId, change);
+      } catch {
+        drop(sessionId, entry);
+        continue;
+      }
+      // Still closed: the rest wait too.
+      if (result === 'closed') break;
+      if (result === 'failing') {
+        // The app fails on this one: try the others, and this one a few more rounds.
+        if (this.local.antigravity[sessionId] === entry) {
+          const tries = (entry.tries ?? 0) + 1;
+          if (tries >= MAX_TRIES) drop(sessionId, entry);
+          else this.local.antigravity[sessionId] = { ...entry, tries };
+          this.scheduleSave();
+        }
+        continue;
+      }
+      handed = true;
+      const newer = this.local.antigravity[sessionId];
+      if (newer === entry) {
+        drop(sessionId, entry);
+      } else if (newer) {
+        // Changed again while this went over: the app has just written its marks for what was sent,
+        // which must not count as the desktop overtaking the newer change.
+        newer.at = Math.max(newer.at, this.now());
+        this.scheduleSave();
+      }
+    }
+    return handed;
+  }
+
+  /**
    * Forgets marks of sessions that are no longer listed. Sources that failed to list (`failed`)
    * keep theirs: their sessions are missing only until they list again.
    */
   prune(listed: readonly Session[], failed: ReadonlySet<string> = new Set()): void {
     const ids = new Set(listed.map((s) => s.id));
     let changed = false;
-    for (const table of [this.local.read, this.local.unread]) {
+    for (const table of [this.local.read, this.local.unread, this.local.antigravity]) {
       for (const id of Object.keys(table)) {
         if (!ids.has(id) && !failed.has(id.slice(0, id.indexOf(':')))) {
           delete table[id];
@@ -316,6 +498,21 @@ export class ReadState {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = undefined;
     this.save();
+  }
+
+  /** A conversation's marks with the changes still waiting for the app. */
+  private antigravityMark(sessionId: string, ag: AntigravityMarks): AntigravityMark {
+    const own = ag.byId.get(sessionId.slice(AG_PREFIX.length)) ?? NO_MARK;
+    const waiting = this.local.antigravity[sessionId];
+    return waiting ? applyChange(own, waiting) : own;
+  }
+
+  private antigravityMarks(): AntigravityMarks | undefined {
+    try {
+      return this.antigravity.marks.current();
+    } catch {
+      return undefined;
+    }
   }
 
   private orcaPane(session: Session): OrcaPaneActivity | undefined {
@@ -335,12 +532,19 @@ export class ReadState {
     try {
       const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<LocalMarks>;
       if (typeof raw.baseline === 'number') {
-        return { baseline: raw.baseline, read: raw.read ?? {}, unread: raw.unread ?? {} };
+        // Before 0.9.4 Antigravity was tracked here like Codex; its own state replaces that.
+        const own = (table: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(table ?? {}).filter(([id]) => !id.startsWith(AG_PREFIX)));
+        return {
+          baseline: raw.baseline,
+          read: own(raw.read) as LocalMarks['read'],
+          unread: own(raw.unread) as LocalMarks['unread'],
+          antigravity: raw.antigravity ?? {},
+        };
       }
     } catch {
       // first run (or unreadable): start from now
     }
-    const fresh = { baseline: this.now(), read: {}, unread: {} };
+    const fresh: LocalMarks = { baseline: this.now(), read: {}, unread: {}, antigravity: {} };
     if (!existsSync(this.file)) {
       this.local = fresh;
       this.save();

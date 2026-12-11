@@ -130,6 +130,11 @@ interface PhoneState {
   helloed: boolean;
   lastSeen: number;
   watching: string | null;
+  /**
+   * What it was watching when its connection dropped or restarted: the app watches it again when
+   * it is back, which is not opening it anew.
+   */
+  resumes?: string;
   watchedHash?: string;
   /** Per-seq hashes of the last history pushed to this phone, when it can take deltas (`history.from`). */
   watchedGroups?: Map<number, string>;
@@ -415,6 +420,7 @@ export class RelayService {
         // A hello starts the app's session over (a restarted app can connect before the old
         // connection is closed). It re-sends its watch after `welcome`; that one must not be
         // dropped as a repeat, or the fresh app never receives the history it is waiting for.
+        if (phone.watching) phone.resumes = phone.watching;
         phone.watching = null;
         phone.watchedHash = undefined;
         phone.watchedGroups = undefined;
@@ -466,11 +472,16 @@ export class RelayService {
         });
         break;
       }
-      case 'watch_session':
+      case 'watch_session': {
         // Repeats are no-ops: only a change of session (or a fresh connection,
         // which clears `watching`) forces a history read.
         if (request.sessionId === phone.watching) break;
+        const left = phone.watching;
+        const resumed = request.sessionId !== null && request.sessionId === phone.resumes;
+        phone.resumes = undefined;
         phone.watching = request.sessionId;
+        // Before anything is pushed: the conversation it left shows read at once (see readLeft).
+        if (left) void this.readLeft(left, 'now').catch(() => {});
         phone.watchedHash = undefined;
         phone.watchedGroups = undefined;
         phone.watchedSignal = undefined;
@@ -479,9 +490,15 @@ export class RelayService {
           await this.pushWatched(deviceId, phone, true);
           // Opened: no longer unread on any phone (and in Orca once readWatched has told it).
           if (this.sessions.get(request.sessionId)?.unread) this.publishSessions(this.baseSessions, this.errors);
-          void this.readWatched().catch(() => {});
+          // Back on it after a reconnect (the app came to the foreground): not opened anew, as a
+          // desktop window regaining focus isn't.
+          void (resumed ? Promise.resolve() : this.readOpened(request.sessionId))
+            .catch(() => {})
+            .then(() => this.readWatched())
+            .catch(() => {});
         }
         break;
+      }
       case 'send_message':
         await this.handleSend(deviceId, request);
         break;
@@ -968,7 +985,8 @@ export class RelayService {
       await this.readState.mark(session, request.read === true);
     } catch (err) {
       if (err instanceof ReadStateError && err.reason === 'needs_desktop') return reply(false, m('error.unreadNeedsDesktop'));
-      return reply(false, m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }));
+      const detail = err instanceof Error ? err.message.slice(0, 200) : String(err);
+      return reply(false, session.source === 'antigravity' ? m('error.agMarkFailed', { detail }) : m('error.orcaRuntime', { detail }));
     }
     this.publishSessions(this.baseSessions, this.errors);
     reply(true);
@@ -988,29 +1006,61 @@ export class RelayService {
 
   /**
    * A session open on an online phone is being read, like a chat on the desktop's screen: whatever
-   * arrives in it is marked read, in Orca too (the list already shows it read, see `viewing`).
+   * arrives in it is marked read in Orca (as Orca's own phone app does), and recorded as viewed in
+   * Antigravity, up to what was listed and pushed (as its desktop app records a conversation on
+   * screen). The list already shows it read, see `viewing`.
    */
   private async readWatched(): Promise<void> {
     let marked = false;
     for (const id of this.viewing()) {
       const session = this.sessions.get(id);
-      if (session?.source !== 'orca' || !this.readState.isUnread(session)) continue;
       try {
-        await this.readState.mark(session, true);
-        marked = true;
+        if (session?.source === 'orca' && this.readState.isUnread(session)) {
+          await this.readState.mark(session, true);
+          marked = true;
+        } else if (session?.source === 'antigravity' && this.readState.unseen(session)) {
+          await this.readState.viewed(session, session.lastActivityAt);
+          marked = true;
+        }
       } catch {
-        // Orca not reachable: the dot stays until it is.
+        // Not reachable: the dot stays until it is.
       }
     }
     if (marked) this.publishSessions(this.baseSessions, this.errors);
   }
 
-  /** Orca's unread verdict changed (read or new turns on the desktop): push it. One at a time. */
+  /** Opening an Antigravity conversation marked unread marks it read, as opening it in the app does. */
+  private async readOpened(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session && (await this.readState.opened(session))) this.publishSessions(this.baseSessions, this.errors);
+  }
+
+  /**
+   * A phone stopped showing an Antigravity conversation; it is recorded as viewed, as Antigravity's
+   * app does for one it switches away from. Left for another (`now`): whatever the list says, which
+   * can be a round behind (a step, or the phone's own message, that just arrived). The app went to
+   * the background (`listed`): up to what was listed and pushed to it, which the phone has shown.
+   * (Orca counts turns: one still running when the phone left counts once it ends, as on the
+   * desktop.)
+   */
+  private async readLeft(sessionId: string, upTo: 'now' | 'listed'): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session?.source !== 'antigravity' || this.viewing().has(sessionId)) return;
+    if (upTo === 'listed' && !this.readState.unseen(session)) return;
+    await this.readState.viewed(session, upTo === 'now' ? undefined : session.lastActivityAt);
+    this.publishSessions(this.baseSessions, this.errors);
+  }
+
+  /**
+   * Unread state changed on the desktop (Orca's verdict; Antigravity's is read with the list): push
+   * it. Also hands Antigravity marks made while it was closed. One at a time.
+   */
   private refreshReadState(): Promise<void> {
     this.readStateRun ??= (async () => {
       try {
         if (await this.readState.refreshOrca(2_000)) this.publishSessions(this.baseSessions, this.errors);
         await this.readWatched();
+        if (await this.readState.flushAntigravity()) this.publishSessions(this.baseSessions, this.errors);
       } finally {
         this.readStateRun = undefined;
       }
@@ -1055,10 +1105,15 @@ export class RelayService {
     const phone = this.phones.get(deviceId);
     if (!phone) return;
     const online = wasOnline ?? phone.helloed;
+    const watching = phone.watching;
     phone.helloed = false;
     phone.conns.clear();
+    if (watching) phone.resumes = watching;
     phone.watching = null;
     if (online) this.log('phone_offline', { deviceId, reason });
+    // The app closed its connection (it went to the background): it showed the conversation until
+    // now. A silent phone (timeouts) may have stopped long before, so nothing is recorded then.
+    if (watching && reason === 'disconnected') void this.readLeft(watching, 'listed').catch(() => {});
   }
 
   private onlinePhones(): [string, PhoneState][] {

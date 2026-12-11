@@ -18,16 +18,17 @@ const SERVICE = 'exa.language_server_pb.LanguageServerService';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function antigravityHub(dir = join(homedir(), '.gemini', 'antigravity', 'daemon')): AntigravityHub | undefined {
-  if (!existsSync(dir)) return undefined;
-  const newest = readdirSync(dir)
-    .filter((f) => /^hub_.*\.json$/.test(f))
-    .map((f) => join(dir, f))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  if (!newest) return undefined;
   try {
+    if (!existsSync(dir)) return undefined;
+    const newest = readdirSync(dir)
+      .filter((f) => /^hub_.*\.json$/.test(f))
+      .map((f) => join(dir, f))
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
+    if (!newest) return undefined;
     const hub = JSON.parse(readFileSync(newest, 'utf8')) as { httpPort?: number; csrfToken?: string };
     return hub.httpPort ? { httpPort: hub.httpPort, csrfToken: hub.csrfToken ?? '' } : undefined;
   } catch {
+    // A hub file replaced while being read (the app restarting): as if it were not running.
     return undefined;
   }
 }
@@ -37,15 +38,41 @@ export function agentapiEnv(hub: AntigravityHub): NodeJS.ProcessEnv {
   return { ...process.env, ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${hub.httpPort}`, ANTIGRAVITY_CSRF_TOKEN: hub.csrfToken };
 }
 
+/** A hub call that failed. `status` 0: no answer (the app is not running, or did not answer in time). */
+export class HubRpcError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Connect error code from the answer ("not_found"…). */
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
 export async function hubRpc<T = unknown>(hub: AntigravityHub, method: string, body: unknown, timeoutMs = 15_000): Promise<T> {
-  const res = await fetch(`http://127.0.0.1:${hub.httpPort}/${SERVICE}/${method}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': hub.csrfToken },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`${method}: HTTP ${res.status} ${text.slice(0, 200)}`);
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(`http://127.0.0.1:${hub.httpPort}/${SERVICE}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': hub.csrfToken },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    text = await res.text();
+  } catch (err) {
+    throw new HubRpcError(`${method}: ${err instanceof Error ? err.message : String(err)}`, 0);
+  }
+  if (!res.ok) {
+    let code: string | undefined;
+    try {
+      code = (JSON.parse(text) as { code?: unknown }).code as string | undefined;
+    } catch {
+      // not a Connect error body
+    }
+    throw new HubRpcError(`${method}: HTTP ${res.status} ${text.slice(0, 200)}`, res.status, typeof code === 'string' ? code : undefined);
+  }
   return (text ? JSON.parse(text) : {}) as T;
 }
 
