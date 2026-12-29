@@ -45,6 +45,28 @@ Some Android vendors add their own checks before installing an app from outside 
 
 The relay itself deploys with each release, so a relay change ships with the app version that needs it. Keep the relay compatible with the previous app version: phones update at their own pace.
 
+## Optional Android mirror
+
+An Android mirror serves the same signed APK under `/dl/`. The phone uses the version, exact size and SHA-256 from the configured update manifest. It never needs a pairing token to fetch an APK.
+
+On Debian with Python 3.9+, systemd and Nginx, copy the files from `apps/relay/mirror/` to the server. From the copied directory, run the following as root.
+
+```sh
+install -d /opt/agent-relay
+install -m 0644 sync.py /opt/agent-relay/sync-downloads.py
+install -m 0644 agent-relay-downloads.service agent-relay-downloads.timer /etc/systemd/system/
+install -m 0644 downloads.conf /etc/nginx/snippets/agent-relay-downloads.conf
+systemctl daemon-reload
+systemctl start agent-relay-downloads.service
+systemctl enable --now agent-relay-downloads.timer
+```
+
+The service fetches `https://agent-relay.site/dl/latest.json` every five minutes. For a fork, set `AGENT_RELAY_SITE_URL` to the original HTTPS site in a systemd service override. The mirror verifies the size and SHA-256 before replacing files and keeps the previous APK for downloads in progress.
+
+Add `include /etc/nginx/snippets/agent-relay-downloads.conf;` inside the existing HTTPS server block and run `nginx -t && systemctl reload nginx`. Check that a request for `Range: bytes=0-262143` returns HTTP 206 with the expected Content-Range. Then set the repository variable `ANDROID_MIRROR_URL` and run **Deploy relay**. The next release also picks up the variable. To withdraw the mirror, clear the variable and redeploy.
+
+The manifest keeps `android.url` for older apps. From 0.10.1, tapping download starts a race for the same 256 KiB at the resume offset. The app saves the first valid range, cancels the other requests and continues in 2 MiB pieces. A stalled or failed piece retries on another route. If the final checksum differs, the phone discards the file and retries once from the original URL alone.
+
 ## Secrets and variables
 
 Set these in the repository's Settings → Secrets and variables → Actions. Account IDs are secrets too, so they are masked in the public workflow logs. Jobs whose credentials are missing are skipped with a warning.
@@ -57,6 +79,7 @@ Set these in the repository's Settings → Secrets and variables → Actions. Ac
 | `VERCEL_TOKEN` | secret | A Vercel access token for the team that owns the relay project |
 | `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID` | secrets | From `apps/relay/.vercel/project.json` after `vercel link` |
 | `SITE_URL` | variable | Optional, default `https://agent-relay.site` |
+| `ANDROID_MIRROR_URL` | variable | Optional public HTTPS origin for Android downloads, e.g. `https://mirror.example.com`. The URL appears in the public manifest. |
 | `UPDATE_URL` | variable | Optional, the manifest the app checks, default `https://agent-relay.site/dl/latest.json` |
 | `IOS_INSTALL_URL` | variable | Optional, a public TestFlight or App Store link shown on the site and in the app |
 | `IOS_RELEASE` | variable | `true` to build and submit the iOS app |

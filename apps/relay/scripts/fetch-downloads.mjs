@@ -4,6 +4,7 @@
 //
 //   AGENT_RELAY_REPO      GitHub repository with the releases (default: $GITHUB_REPOSITORY, then FreeJolan/agent-relay)
 //   AGENT_RELAY_SITE_URL  where this deployment is served (default https://agent-relay.site)
+//   AGENT_RELAY_ANDROID_MIRROR_URL  optional HTTPS origin serving the same APK under /dl/
 //   AGENT_RELAY_IOS_URL   optional TestFlight or App Store link for iPhone users
 //   GITHUB_TOKEN          optional, avoids the API's anonymous rate limit
 import { createHash } from 'node:crypto';
@@ -59,12 +60,21 @@ const sha256 = await new Promise((resolve, reject) => {
 // update (from CHANGELOG.md / CHANGELOG.zh-CN.md; never newer than the release being served).
 const releases = releaseNotes(readChangelogs(), { upTo: version });
 
+const android = { url: `${site}/dl/${asset.name}`, size: asset.size, sha256 };
+const mirror = process.env.AGENT_RELAY_ANDROID_MIRROR_URL?.trim();
+if (mirror) {
+  const url = new URL(mirror);
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('AGENT_RELAY_ANDROID_MIRROR_URL must be a public HTTPS origin');
+  }
+  if (url.origin !== new URL(site).origin) android.mirrors = [`${url.origin}/dl/${asset.name}`];
+}
 const manifest = {
   version,
   publishedAt: release.published_at,
   notesUrl: release.html_url,
   ...(releases.length ? { releases } : {}),
-  android: { url: `${site}/dl/${asset.name}`, size: asset.size, sha256 },
+  android,
   ...(process.env.AGENT_RELAY_IOS_URL ? { ios: { url: process.env.AGENT_RELAY_IOS_URL } } : {}),
 };
 writeFileSync(join(DL, 'latest.json'), JSON.stringify(manifest, null, 2) + '\n');

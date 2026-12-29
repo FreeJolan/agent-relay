@@ -192,24 +192,34 @@ export function UpdateProvider({ children }: { children: ReactNode }) {
         // Keep only this release's download: a finished APK is reused when the installer was
         // cancelled, and a partial one is continued.
         for (const entry of folder.list()) if (!entry.name.startsWith(file.name)) entry.delete();
+        const onProgress = (progress: number | null) => setState({ phase: 'downloading', release, progress });
         if (apk.size) {
           if (!(file.exists && file.size === apk.size)) {
-            await downloadInPieces(apk.url, file, apk.size, (progress) => setState({ phase: 'downloading', release, progress }));
+            await downloadInPieces(apk.url, file, apk.size, onProgress, apk.mirrors);
           }
         } else {
           if (file.exists) file.delete();
           await File.downloadFileAsync(apk.url, file, {
             onProgress: ({ bytesWritten, totalBytes }) => {
-              setState({ phase: 'downloading', release, progress: totalBytes > 0 ? Math.min(1, bytesWritten / totalBytes) : null });
+              onProgress(totalBytes > 0 ? Math.min(1, bytesWritten / totalBytes) : null);
             },
           });
         }
         if (apk.sha256) {
           step = 'checksum';
-          const digest = await file.digest('SHA-256');
-          if (digest !== apk.sha256.toLowerCase()) {
+          const expected = apk.sha256.toLowerCase();
+          if ((await file.digest('SHA-256')) !== expected) {
             file.delete();
-            throw new Error('SHA-256 mismatch');
+            if (!apk.size || !apk.mirrors?.length) throw new Error('SHA-256 mismatch');
+            // A stale or corrupt mirror must not keep winning on each retry.
+            // Discard every mixed-source byte and retry once from the origin.
+            step = 'download';
+            await downloadInPieces(apk.url, file, apk.size, onProgress);
+            step = 'checksum';
+            if ((await file.digest('SHA-256')) !== expected) {
+              file.delete();
+              throw new Error('SHA-256 mismatch');
+            }
           }
         }
         step = 'install';

@@ -2,6 +2,11 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.10.1 — 2026-12-29
+
+- **Android picks the faster download when you tap Update.** The app requests the same small part of the APK from the main site and its mirror, then keeps the first valid result. If the connection stalls, the other server can pick up where it stopped.
+- The app checks the complete file against the release checksum before opening the installer. Automatic update checks still fetch only the release notes and version information.
+
 ## 0.10.0 — 2026-12-29
 
 - **Continue a Codex desktop conversation from your phone.** Start a task in a local project, send text or images, queue a message, or steer or stop the current turn. You can also answer questions and approve a command once.

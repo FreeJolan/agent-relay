@@ -28,6 +28,8 @@ jobs:
         run: npm run typecheck
       - name: Tests
         run: npm test
+      - name: Android mirror
+        run: python3 -B -m unittest discover -s apps/relay/mirror
       - name: Typecheck the app
         working-directory: apps/mobile
         run: npx tsc --noEmit
