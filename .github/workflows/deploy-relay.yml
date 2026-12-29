@@ -31,6 +31,7 @@ jobs:
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           GITHUB_TOKEN: ${{ github.token }}
           AGENT_RELAY_SITE_URL: ${{ vars.SITE_URL }}
+          AGENT_RELAY_ANDROID_MIRROR_URL: ${{ vars.ANDROID_MIRROR_URL }}
           AGENT_RELAY_IOS_URL: ${{ vars.IOS_INSTALL_URL }}
         run: |
           if [ -z "$VERCEL_TOKEN" ]; then

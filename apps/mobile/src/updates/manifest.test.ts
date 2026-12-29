@@ -73,3 +73,23 @@ describe('release manifest', () => {
     expect(updatedFrom(null, '0.8.1', false)).toBeNull();
   });
 });
+
+describe('Android mirrors', () => {
+  const hash = 'a'.repeat(64);
+  const mirror = 'https://mirror.example.com/dl/app.apk';
+  const android = { ...apk, sha256: hash, mirrors: [mirror] };
+
+  it('keeps distinct HTTPS mirrors and drops credentials, broken URLs and excess probes', () => {
+    const mirrors = [apk.url, 'http://bad/apk', mirror, 'https://a:b@example.org/x', mirror, 'https://[', 'https://m2/a', 'https://m3/a'];
+    expect(parseManifest({ version: '0.10.0', android: { ...android, mirrors } })?.android).toEqual({
+      ...android, mirrors: [mirror, 'https://m2/a'],
+    });
+  });
+
+  it('uses only the original URL for legacy manifests and rejects a malformed checksum', () => {
+    const parse = (patch: object) => parseManifest({ version: '0.10.0', android: { ...android, ...patch } })?.android;
+    expect(parse({ sha256: undefined })).toEqual(apk);
+    expect(parse({ size: -1 })?.mirrors).toBeUndefined();
+    expect(parse({ sha256: 'incomplete' })).toBeUndefined();
+  });
+});

@@ -21,7 +21,7 @@ export interface ReleaseManifest {
   notesUrl?: string;
   /** Notes of this and recent earlier releases, newest first. */
   releases?: ReleaseNotes[];
-  android?: { url: string; size?: number; sha256?: string };
+  android?: { url: string; mirrors?: string[]; size?: number; sha256?: string };
   /** Where iOS users get the release (TestFlight or the App Store). */
   ios?: { url: string };
 }
@@ -34,7 +34,13 @@ const MAX_RELEASES = 30;
 const MAX_NOTES_CHARS = 8_000;
 
 function isHttpsUrl(value: unknown): value is string {
-  return typeof value === 'string' && /^https:\/\/[^\s]+$/.test(value);
+  if (typeof value !== 'string' || !/^https:\/\/[^\s]+$/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return !!url.hostname && !url.username && !url.password && !url.hash;
+  } catch {
+    return false;
+  }
 }
 
 /** Validates a downloaded manifest. Anything unexpected is dropped rather than trusted. */
@@ -46,10 +52,18 @@ export function parseManifest(value: unknown): ReleaseManifest | null {
   if (typeof raw.publishedAt === 'string') manifest.publishedAt = raw.publishedAt;
   if (isHttpsUrl(raw.notesUrl)) manifest.notesUrl = raw.notesUrl;
   const android = raw.android as Record<string, unknown> | undefined;
-  if (android && isHttpsUrl(android.url)) {
+  const hash = android?.sha256;
+  const validHash = typeof hash === 'string' && /^[a-f0-9]{64}$/i.test(hash);
+  if (android && isHttpsUrl(android.url) && (hash === undefined || validHash)) {
     manifest.android = { url: android.url };
-    if (typeof android.size === 'number') manifest.android.size = android.size;
-    if (typeof android.sha256 === 'string') manifest.android.sha256 = android.sha256;
+    if (typeof android.size === 'number' && Number.isSafeInteger(android.size) && android.size > 0) manifest.android.size = android.size;
+    if (validHash) manifest.android.sha256 = hash.toLowerCase();
+    // Probe only URLs from the update manifest, and only for a verifiable file.
+    if (manifest.android.size && manifest.android.sha256 && Array.isArray(android.mirrors)) {
+      const mirrors = new Set(android.mirrors.slice(0, 8).filter(isHttpsUrl));
+      mirrors.delete(android.url);
+      if (mirrors.size) manifest.android.mirrors = [...mirrors].slice(0, 2);
+    }
   }
   const ios = raw.ios as Record<string, unknown> | undefined;
   if (ios && isHttpsUrl(ios.url)) manifest.ios = { url: ios.url };
