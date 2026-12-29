@@ -2,6 +2,12 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.10.0 — 2026-12-29
+
+- **Continue a Codex desktop conversation from your phone.** Start a task in a local project, send text or images, queue a message, or steer or stop the current turn. You can also answer questions and approve a command once.
+- Read marks sync with Codex while connected. When you close the desktop app, you can still browse recent conversations.
+- Update the Mac daemon and the phone app. On your Mac, quit ChatGPT or Codex and run `npm run codex` from the Agent Relay folder each time you want phone controls. Opening the desktop app normally gives you read-only access.
+
 ## 0.9.4 — 2026-12-11
 
 - **Antigravity's unread conversations match the desktop**: the phone now goes by Antigravity's own read state instead of keeping its own. A conversation you read in Antigravity on the Mac is no longer unread on the phone, and reading one on the phone, or marking it read or unread, does the same in Antigravity. Conversations count the way Antigravity counts them: archived ones and ones still finishing work in the background don't. While Antigravity is closed, what you do on the phone is passed on once it opens.

@@ -3,7 +3,7 @@
  * terminals, read through the official `orca agent` CLI (Orca >= 1.4.290).
  */
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -132,8 +132,13 @@ export class OrcaAdapter implements Adapter {
   private readonly cli: string;
   private readonly paths = new Map<string, string>();
 
-  constructor(cli = defaultOrcaCli()) {
-    this.cli = cli;
+  constructor(private readonly command = process.env.ORCA_CLI_COMMAND) {
+    this.cli = command ?? defaultOrcaCli();
+  }
+
+  /** A bundled CLI alone does not mean this macOS user has set up Orca. */
+  configured(): boolean {
+    return Boolean(this.command || statSync(ORCA_DATA, { throwIfNoEntry: false }));
   }
 
   changeToken(): string {
@@ -179,6 +184,7 @@ export class OrcaAdapter implements Adapter {
   }
 
   async listSessions(): Promise<Session[]> {
+    if (!this.configured()) return [];
     const result = await this.run<{ agents: OrcaAgent[] }>(['agent', 'list']);
     const now = Date.now();
     for (const agent of result.agents) {

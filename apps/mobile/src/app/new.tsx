@@ -1,4 +1,4 @@
-import type { LaunchTargets, MacMessage } from '@agent-relay/protocol';
+import type { LaunchTargets, MacMessage, SessionSource } from '@agent-relay/protocol';
 import { router } from 'expo-router';
 import { Check, Cpu, FolderGit2, Gauge, Search } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,8 +13,6 @@ import { Button, Group, GroupRow, NavBar, SectionHeader, StateView } from '../co
 import { haptic } from '../haptics';
 import { radius, space, type, useTheme, type Theme } from '../theme';
 
-type Source = 'orca' | 'antigravity';
-
 function Segment({ label, selected, disabled, onPress, t }: { label: string; selected: boolean; disabled: boolean; onPress: () => void; t: Theme }) {
   return (
     <Pressable
@@ -24,7 +22,7 @@ function Segment({ label, selected, disabled, onPress, t }: { label: string; sel
       accessibilityState={{ selected, disabled }}
       style={[styles.segment, { backgroundColor: selected ? t.card : 'transparent', opacity: disabled ? 0.4 : 1, shadowOpacity: selected ? 0.06 : 0 }]}
     >
-      <Text style={{ color: selected ? t.text : t.muted, fontWeight: '600' }}>{label}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: selected ? t.text : t.muted, fontWeight: '600' }}>{label}</Text>
     </Pressable>
   );
 }
@@ -36,9 +34,10 @@ export default function NewTaskScreen() {
   const { query, act, connection } = useRelay();
   const [targets, setTargets] = useState<LaunchTargets | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [source, setSource] = useState<Source>('orca');
+  const [source, setSource] = useState<SessionSource>('orca');
   const [agent, setAgent] = useState<string>('');
-  const [workspaceId, setWorkspaceId] = useState<string>('');
+  const [orcaWorkspace, setOrcaWorkspace] = useState('');
+  const [codexWorkspace, setCodexWorkspace] = useState('');
   const [filter, setFilter] = useState('');
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
@@ -56,8 +55,12 @@ export default function NewTaskScreen() {
     setTargets(m.targets);
     const agents = m.targets.orca?.agents ?? [];
     setAgent((cur) => cur || agents.find((a) => a.default)?.id || agents[0]?.id || '');
-    setWorkspaceId((cur) => cur || m.targets.orca?.workspaces[0]?.id || '');
-    if (!m.targets.orca && m.targets.antigravity?.available) setSource('antigravity');
+    setOrcaWorkspace(m.targets.orca?.workspaces[0]?.id ?? '');
+    setCodexWorkspace(m.targets.codex?.workspaces[0]?.id ?? '');
+    if (!m.targets.orca) {
+      if (m.targets.antigravity?.available) setSource('antigravity');
+      else if (m.targets.codex) setSource('codex');
+    }
   }, []);
 
   // Load the targets once the Mac is reachable.
@@ -81,16 +84,25 @@ export default function NewTaskScreen() {
       .catch((err: Error) => setLoadError(err.message));
   };
 
+  const workspaceId = source === 'codex' ? codexWorkspace : orcaWorkspace;
+  const available = source === 'codex' ? targets?.codex?.workspaces : targets?.orca?.workspaces;
   const workspaces = useMemo(() => {
-    const all = targets?.orca?.workspaces ?? [];
+    const all = available ?? [];
     const q = filter.trim().toLowerCase();
     return q ? all.filter((w) => `${w.name} ${w.repo ?? ''} ${w.branch ?? ''} ${w.path}`.toLowerCase().includes(q)) : all;
-  }, [targets, filter]);
-  const selected = targets?.orca?.workspaces.find((w) => w.id === workspaceId);
+  }, [available, filter]);
+  const selected = available?.find((w) => w.id === workspaceId);
   const agAvailable = targets?.antigravity?.available ?? false;
-  const canCreate = prompt.trim().length > 0 && !busy && (source === 'antigravity' ? agAvailable : Boolean(agent && workspaceId));
+  const canCreate = prompt.trim().length > 0 && !busy && (source === 'antigravity' ? agAvailable : Boolean(selected && (source === 'codex' || agent)));
+  const switchSource = (next: SessionSource) => {
+    setSource(next);
+    setModel(undefined);
+    setEffort(undefined);
+    setFilter('');
+    setError(null);
+  };
   // Models for the chosen target; nothing chosen = the agent's own default.
-  const models = (source === 'antigravity' ? targets?.antigravity?.models : targets?.orca?.models?.[agent]) ?? [];
+  const models = (source === 'orca' ? targets?.orca?.models?.[agent] : targets?.[source]?.models) ?? [];
   const chosen = models.find((m) => m.id === model);
   const efforts = chosen?.efforts ?? [];
 
@@ -100,7 +112,7 @@ export default function NewTaskScreen() {
     const result = await act({
       type: 'create_session',
       clientMsgId: clientMsgId.current,
-      target: source === 'orca' ? { source: 'orca', workspaceId, agent } : { source: 'antigravity' },
+      target: source === 'orca' ? { source, workspaceId, agent } : source === 'codex' ? { source, workspaceId } : { source },
       prompt: prompt.trim(),
       ...(chosen ? { model: chosen.id, ...(effort && efforts.some((e) => e.value === effort) ? { effort } : {}) } : {}),
     });
@@ -117,13 +129,15 @@ export default function NewTaskScreen() {
 
   const nav = <NavBar title={tr('nav.newTask')} modal={Platform.OS === 'ios'} background={t.grouped} />;
 
-  if (!targets) {
+  if (!targets || (!targets.orca && !agAvailable && !targets.codex)) {
     return (
       <View style={{ flex: 1, backgroundColor: t.grouped }}>
         {nav}
         {loadError ? (
           <StateView title={tr('new.loadFailed')} body={loadError} action={<Button title={tr('common.retry')} kind="secondary" onPress={retry} />} />
-        ) : connection.status === 'online' ? (
+        ) : online && targets ? (
+          <StateView body={tr('new.noTargets')} action={<Button title={tr('common.retry')} kind="secondary" onPress={retry} />} />
+        ) : online ? (
           <StateView loading />
         ) : (
           <StateView body={tr('new.offline')} />
@@ -137,14 +151,9 @@ export default function NewTaskScreen() {
       {nav}
       <KeyboardAwareScrollView contentContainerStyle={[styles.page, { paddingBottom: 48 + insets.bottom }]} keyboardShouldPersistTaps="handled" bottomOffset={24}>
         <View style={[styles.segments, { backgroundColor: t.raised }]}>
-          <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => (setSource('orca'), setModel(undefined), setEffort(undefined))} t={t} />
-          <Segment
-            label="Antigravity"
-            selected={source === 'antigravity'}
-            disabled={!agAvailable}
-            onPress={() => (setSource('antigravity'), setModel(undefined), setEffort(undefined))}
-            t={t}
-          />
+          <Segment label="Orca" selected={source === 'orca'} disabled={!targets.orca} onPress={() => switchSource('orca')} t={t} />
+          <Segment label="Antigravity" selected={source === 'antigravity'} disabled={!agAvailable} onPress={() => switchSource('antigravity')} t={t} />
+          <Segment label="Codex" selected={source === 'codex'} disabled={!targets.codex} onPress={() => switchSource('codex')} t={t} />
         </View>
 
         {source === 'orca' && targets.orca ? (
@@ -173,6 +182,14 @@ export default function NewTaskScreen() {
             </View>
             {agent && agent !== 'claude' ? <Text style={[type.meta, styles.note, { color: t.muted }]}>{tr('new.terminalNote')}</Text> : null}
 
+          </>
+        ) : null}
+        {source === 'antigravity' ? (
+          <Text style={[type.small, styles.note, { color: t.muted }]}>{tr('new.antigravityNote')}</Text>
+        ) : source === 'codex' && !available?.length ? (
+          <Text style={[type.small, styles.note, { color: t.muted }]}>{tr('new.noCodexProjects')}</Text>
+        ) : (
+          <>
             <SectionHeader title={tr('new.workspace')} flush />
             <Group style={{ marginHorizontal: 0 }}>
               <GroupRow
@@ -183,8 +200,6 @@ export default function NewTaskScreen() {
               />
             </Group>
           </>
-        ) : (
-          <Text style={[type.small, styles.note, { color: t.muted }]}>{tr('new.antigravityNote')}</Text>
         )}
 
         {models.length ? (
@@ -260,7 +275,8 @@ export default function NewTaskScreen() {
                 trailing={w.id === workspaceId ? <Check size={18} color={t.accent} /> : undefined}
                 onPress={() => {
                   haptic.select();
-                  setWorkspaceId(w.id);
+                  if (source === 'codex') setCodexWorkspace(w.id);
+                  else setOrcaWorkspace(w.id);
                   setPicking(false);
                 }}
               />

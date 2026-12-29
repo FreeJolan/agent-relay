@@ -319,6 +319,8 @@ function claudeHookCheck(): HealthCheckSpec {
 
 async function orcaChecks(options: DoctorOptions): Promise<HealthCheckSpec[]> {
   const check = make('orca');
+  const orca = new OrcaAdapter(options.orcaCli);
+  if (!orca.configured()) return [check('app', m('check.orca'), 'skip', m('detail.orcaUnused'))];
   const cli = options.orcaCli ?? defaultOrcaCli();
   const env = localOrcaEnv();
   let version: string;
@@ -333,7 +335,6 @@ async function orcaChecks(options: DoctorOptions): Promise<HealthCheckSpec[]> {
     return [check('app', label, 'fail', m('detail.orcaTooOld', { min: MIN_ORCA_VERSION }), m('fix.updateOrca')), claudeHookCheck()];
   }
 
-  const orca = new OrcaAdapter(cli);
   let running = false;
   let notRunning: Text = m('detail.orcaNotRunning');
   try {
@@ -413,6 +414,7 @@ async function antigravityChecks(options: DoctorOptions): Promise<HealthCheckSpe
   const adapter = new AntigravityAdapter(options.antigravityRoot);
   const hasData = await adapter.available();
   if (!existsSync(app) && !hasData) return [check('app', m('check.antigravity'), 'skip', m('detail.agNotInstalled'))];
+  if (!adapter.configured()) return [check('app', m('check.antigravity'), 'skip', m('detail.agUnused'))];
 
   let version = '';
   try {
@@ -534,12 +536,13 @@ async function codexChecks(options: DoctorOptions): Promise<HealthCheckSpec[]> {
   } catch (err) {
     return [check('data', m('check.codexThreads'), 'fail', m('detail.codexFailed', { error: message(err) }), m('fix.updateRelay'))];
   }
-  if (sessions.length === 0) {
+  if (sessions.length === 0 && !adapter.connected) {
     return [check('data', m('check.codexThreads'), 'warn', m('detail.codexLost'), m('fix.updateRelay'))];
   }
   const busy = sessions.filter((s) => s.status === 'running').length;
-  const out = [check('data', m('check.codexThreads'), 'ok', m('detail.codexOk', { count: sessions.length, running: busy }))];
-  const newest = sessions[0]!;
+  const out = [check('data', m('check.codexThreads'), 'ok', m(adapter.connected ? 'detail.codexOk' : 'detail.codexReadOnly', { count: sessions.length, running: busy }))];
+  const newest = sessions[0];
+  if (!newest) return out;
   try {
     const { events } = await adapter.readSession(newest.id.slice('codex:'.length), { limit: 30 });
     out.push(

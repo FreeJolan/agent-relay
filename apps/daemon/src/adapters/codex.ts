@@ -1,30 +1,24 @@
 /**
- * Codex desktop app (read-only).
- *
- * - Threads: `~/.codex/session_index.jsonl`, one `{id, thread_name, updated_at}` line per rename/update
- *   (the last line for an id wins).
- * - History: `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`, append-only. `response_item`
- *   lines hold messages and tool calls, `event_msg` lines hold `task_started` / `task_complete`.
- *
- * Sending is not built: `codex queue` plus an app-server that loads the thread would work (see README).
+ * Use the desktop's app-server for live threads and controls. Keep the same
+ * rollout line numbers for history whether the desktop is connected or not.
  */
 import { createReadStream, existsSync, openSync, readdirSync, readFileSync, readSync, closeSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createInterface } from 'node:readline';
 import type { ImageRef, Session, SessionEvent } from '@agent-relay/protocol';
+import { CodexDesktop, MAX_THREADS, THREAD_ID as ID, waitingOnDesktop } from '../codex-desktop';
 import { base64ImageSize, sizeFields } from '../image-size';
 import type { ImageSource } from '../images';
 import { LocalizedError, m, render, type Locale } from '../i18n';
-import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
+import { latestTurns, storedHistory, storedImage } from './codex-history';
+import { clip, MAX_EVENT_TEXT, MAX_SUMMARY, readOnlyDbUri, statToken, type Adapter, type HistoryPage, type ReadOptions } from './types';
 
-/** Threads shown: the most recently updated ones. */
-const MAX_THREADS = 40;
 /** A turn that started but never completed counts as running only if the file moved recently. */
 const RUNNING_WINDOW_MS = 15 * 60_000;
 const TAIL_BYTES = 512 * 1024;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
-const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface RolloutLine {
   timestamp?: string;
@@ -45,8 +39,10 @@ function texts(content: unknown, type: string): string[] {
 /** The desktop composer stores some characters as HTML entities (`&#x9;` for a tab). */
 export function decodeEntities(text: string): string {
   return text
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&#(x[0-9a-f]+|\d+);/gi, (raw, digits: string) => {
+      const n = Number(/^x/i.test(digits) ? '0' + digits : digits);
+      return n <= 0x10ffff ? String.fromCodePoint(n) : raw;
+    })
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -117,7 +113,7 @@ export function rolloutToEvents(sessionId: string, lines: { seq: number; line: R
     const base = { sessionId, seq, ...(Number.isNaN(ts) ? {} : { ts }) };
     if (line.type === 'response_item') {
       if (p.type === 'message' && p.role === 'user') {
-        const typed = texts(p.content, 'input_text').filter((t) => !INJECTED.test(t));
+        const typed = texts(p.content, 'input_text').filter((t) => !INJECTED.test(t) && !/^<image name=\[Image #\d+\].*>$|^<\/image>$/.test(t));
         const text = clip(decodeEntities(typed.join('\n')), MAX_EVENT_TEXT);
         // Pasted images are data URLs in the message: `<line>.<content index>`.
         const images = Array.isArray(p.content)
@@ -135,16 +131,20 @@ export function rolloutToEvents(sessionId: string, lines: { seq: number; line: R
         const name = typeof p.name === 'string' ? p.name : 'tool';
         if (typeof p.call_id === 'string') toolNames.set(p.call_id, name);
         const summary = codexToolSummary(name, p);
-        events.push({ ...base, kind: 'tool_call', tool: { name, ...(summary ? { summary } : {}) } });
+        const callId = typeof p.call_id === 'string' ? p.call_id : undefined;
+        events.push({ ...base, kind: 'tool_call', tool: { name, callId, ...(summary ? { summary } : {}) } });
       } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
         const name = (typeof p.call_id === 'string' && toolNames.get(p.call_id)) || (typeof p.name === 'string' ? p.name : 'tool');
-        const text = clip(outputText(p.output), 500);
-        events.push({ ...base, kind: 'tool_result', ...(text ? { text } : {}), tool: { name, state: 'done' } });
+        const text = clip(outputText(p.output), MAX_EVENT_TEXT);
+        const callId = typeof p.call_id === 'string' ? p.call_id : undefined;
+        events.push({ ...base, kind: 'tool_result', ...(text ? { text } : {}), tool: { name, callId, state: 'done' } });
       }
+    } else if (line.type === 'compacted') {
+      events.push({ ...base, kind: 'notice', notice: 'compacted' });
     } else if (line.type === 'event_msg' && p.type === 'error' && typeof p.message === 'string') {
       events.push({ ...base, kind: 'error', text: clip(p.message, MAX_EVENT_TEXT)! });
     } else if (line.type === 'event_msg' && p.type === 'turn_aborted') {
-      events.push({ ...base, kind: 'system_msg', text: render(locale, m('history.interrupted')) });
+      events.push({ ...base, kind: 'notice', notice: 'interrupted', text: render(locale, m('history.interrupted')) });
     }
   }
   return events;
@@ -152,10 +152,24 @@ export function rolloutToEvents(sessionId: string, lines: { seq: number; line: R
 
 function parseLines(text: string, firstSeq: number): { seq: number; line: RolloutLine }[] {
   const out: { seq: number; line: RolloutLine }[] = [];
+  let lastAssistant = -1;
   text.split('\n').forEach((raw, i) => {
     if (!raw.trim()) return;
     try {
-      out.push({ seq: firstSeq + i, line: JSON.parse(raw) as RolloutLine });
+      const line = JSON.parse(raw) as RolloutLine;
+      const p = line.payload;
+      if (line.type === 'response_item') {
+        lastAssistant = p?.type === 'message' && p.role === 'assistant' ? out.length : -1;
+      } else if (line.type === 'event_msg' && (p?.type === 'task_started' || p?.type === 'task_complete' || p?.type === 'turn_aborted')) {
+        lastAssistant = -1;
+      } else if (line.type === 'compacted' && lastAssistant >= 0) {
+        // Local compaction writes its handoff as an assistant reply before the marker.
+        // Hide only an exact copy in this turn, before clipping the history or its preview.
+        const summary = texts(out[lastAssistant]!.line.payload?.content, 'output_text').join('\n').trim();
+        if (summary && typeof p?.message === 'string' && p.message.trimEnd().endsWith(summary)) out.splice(lastAssistant, 1);
+        lastAssistant = -1;
+      }
+      out.push({ seq: firstSeq + i, line });
     } catch {
       // partial line while Codex is writing
     }
@@ -188,29 +202,46 @@ export class CodexAdapter implements Adapter {
   private pathsScannedAt = 0;
   private info = new Map<string, ThreadInfo>();
   private shown: string[] = [];
+  private workspaces = new Map<string, string>();
 
-  constructor(private readonly root = join(homedir(), '.codex')) {}
+  readonly desktop: CodexDesktop;
+  connected = false;
+
+  constructor(private readonly root = process.env.CODEX_HOME || join(homedir(), '.codex')) {
+    this.desktop = new CodexDesktop(root);
+  }
+
+  private get dbPath() {
+    return join(this.root, 'state_5.sqlite');
+  }
+
+  private get historyDb() {
+    return join(this.root, 'thread_history_1.sqlite');
+  }
 
   private get indexPath() {
     return join(this.root, 'session_index.jsonl');
   }
 
   async available(): Promise<boolean> {
-    return existsSync(this.indexPath);
+    return existsSync(this.indexPath) || existsSync(this.dbPath) || this.desktop.rpc.available();
   }
 
   /** The index plus the rollout files of the threads on screen (they grow while Codex works). */
   changeToken(): string {
-    return statToken([this.indexPath, ...this.shown.map((id) => this.paths.get(id) ?? '')]);
+    // Status and read receipts can change without a transcript write.
+    if (this.desktop.rpc.available()) return `desktop:${Math.floor(Date.now() / 3000)}`;
+    return statToken([this.indexPath, this.dbPath, `${this.dbPath}-wal`, this.historyDb, `${this.historyDb}-wal`,
+      ...this.shown.flatMap((id) => this.paths.get(id) ?? [])]);
   }
 
   historyToken(nativeId: string): string | undefined {
     const path = this.rolloutPath(nativeId);
-    return path ? statToken([path]) : undefined;
+    return path ? statToken([path]) : statToken([this.historyDb, `${this.historyDb}-wal`]);
   }
 
   workspacePath(nativeId: string): string | undefined {
-    return this.info.get(nativeId)?.cwd;
+    return this.workspaces.get(nativeId);
   }
 
   /** id → rollout path, by walking sessions/YYYY/MM/DD. Rescanned at most once a minute or on a miss. */
@@ -218,12 +249,14 @@ export class CodexAdapter implements Adapter {
     if (!ID.test(id)) return undefined;
     const known = this.paths.get(id);
     if (known && existsSync(known)) return known;
-    if (Date.now() - this.pathsScannedAt > 60_000 || !known) this.scan();
-    return this.paths.get(id);
+    if (Date.now() - this.pathsScannedAt > 60_000 || (!known && Date.now() - this.pathsScannedAt > 500)) this.scan();
+    const path = this.paths.get(id);
+    return path && existsSync(path) ? path : undefined;
   }
 
   private scan(): void {
     this.pathsScannedAt = Date.now();
+    this.paths.clear();
     const base = join(this.root, 'sessions');
     if (!existsSync(base)) return;
     const dirs = (dir: string) =>
@@ -275,7 +308,25 @@ export class CodexAdapter implements Adapter {
     return info;
   }
 
-  async listSessions(): Promise<Session[]> {
+  /** A rollout may not appear in session_index until its first rename. */
+  private storedThreads(): { id: string; title: string; updatedAt: number; cwd?: string }[] {
+    if (existsSync(this.dbPath)) {
+      let db: DatabaseSync | undefined;
+      try {
+        db = new DatabaseSync(readOnlyDbUri(this.dbPath), { readOnly: true });
+        return db.prepare(`
+          select id, cwd, coalesce(nullif(name, ''), nullif(title, ''), preview) as title,
+                 coalesce(recency_at_ms, updated_at_ms, updated_at * 1000) as updatedAt
+          from threads where archived = 0 and source in ('vscode', 'appServer', 'app_server')
+            and attached_thread_parent_id is null
+          order by updatedAt desc limit ?
+        `).all(MAX_THREADS) as unknown as { id: string; cwd: string; title: string; updatedAt: number }[];
+      } catch {
+        // An older database or a schema change: keep the JSONL reader below.
+      } finally {
+        db?.close();
+      }
+    }
     if (!existsSync(this.indexPath)) return [];
     const threads = new Map<string, { title: string; updatedAt: number }>();
     for (const raw of readFileSync(this.indexPath, 'utf8').split('\n')) {
@@ -289,37 +340,67 @@ export class CodexAdapter implements Adapter {
         // skip a broken line
       }
     }
-    const recent = [...threads.entries()].sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_THREADS);
+    return [...threads].map(([id, meta]) => ({ id, ...meta })).sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  async listSessions(): Promise<Session[]> {
+    const live = await this.desktop.list();
+    this.connected = live !== undefined;
+    const recent = live?.map((thread) => ({
+      id: thread.id, cwd: thread.cwd, title: thread.name || thread.preview, updatedAt: (thread.recencyAt ?? thread.updatedAt) * 1000, thread,
+    })) ?? this.storedThreads().map((t) => ({ ...t, thread: undefined }));
+    const turns = latestTurns(this.historyDb, recent.slice(0, MAX_THREADS).map((t) => t.id));
     const sessions: Session[] = [];
     const shown: string[] = [];
-    for (const [id, thread] of recent) {
+    this.workspaces.clear();
+    for (const { id, title, updatedAt, cwd, thread } of recent) {
+      if (sessions.length >= MAX_THREADS) break;
       const path = this.rolloutPath(id);
-      if (!path) continue; // archived or deleted
-      let info: ThreadInfo;
+      let info: ThreadInfo | undefined;
       try {
-        info = this.threadInfo(id, path);
+        if (path) info = this.threadInfo(id, path);
       } catch {
-        continue;
+        // Archived while listing, or a thread that has not written its first message yet.
       }
+      const turn = turns.get(id);
+      if (!info && !thread && !turn) continue;
+      const project = cwd || info?.cwd;
+      if (project) this.workspaces.set(id, project);
+      const summary = info?.summary ?? turn?.summary;
+      const status = thread?.status;
+      const active = status?.type === 'active';
+      const lastActivityAt = Math.max(updatedAt, info?.mtimeMs ?? 0);
+      const running = status ? active : turn ? turn.status === 'inProgress' && Date.now() - lastActivityAt < RUNNING_WINDOW_MS : info?.running;
+      const waiting = thread && waitingOnDesktop(thread);
       shown.push(id);
       sessions.push({
         id: `codex:${id}`,
         source: 'codex',
         agent: 'codex',
         surface: 'chat',
-        title: thread.title,
-        ...(info.cwd ? { project: basename(info.cwd) } : {}),
-        status: info.running ? 'running' : 'idle',
-        lastActivityAt: Math.max(thread.updatedAt, info.mtimeMs),
-        ...(info.summary ? { summary: info.summary } : {}),
+        title: oneLine(title || '') || 'Codex thread',
+        ...(thread && thread.canAcceptDirectInput !== false ? { canSend: true as const } : {}),
+        ...(project ? { project: basename(project) } : {}),
+        status: waiting ? 'waiting_desktop' : running ? 'running' : status?.type === 'systemError' ? 'error' : 'idle',
+        lastActivityAt,
+        ...(summary ? { summary } : {}),
       });
     }
     this.shown = shown;
     return sessions;
   }
 
-  /** The image behind an `EventImage.id` (`<line>.<content index>`) of a thread. */
+  private hasThread(id: string): boolean {
+    return ID.test(id) && (this.connected ? this.shown.includes(id) : this.storedThreads().some((t) => t.id === id));
+  }
+
+  /** The image behind an `EventImage.id` in either the rollout or the history database. */
   async imageSource(nativeId: string, ref: ImageRef): Promise<ImageSource> {
+    const stored = 'id' in ref ? /^db\.(\d+)\.(\d+)$/.exec(ref.id) : null;
+    if (stored && this.hasThread(nativeId)) {
+      const source = storedImage(this.historyDb, nativeId, Number(stored[1]), Number(stored[2]));
+      if (source) return source;
+    }
     const path = this.rolloutPath(nativeId);
     const match = 'id' in ref ? /^(\d+)\.(\d+)$/.exec(ref.id) : null;
     if (!path || !match) throw new LocalizedError(m('error.imageNotFound'));
@@ -341,7 +422,14 @@ export class CodexAdapter implements Adapter {
 
   async readSession(nativeId: string, { limit, before, locale }: ReadOptions): Promise<HistoryPage> {
     const path = this.rolloutPath(nativeId);
-    if (!path) throw new LocalizedError(m('error.codexNoTranscript'));
+    if (!path) {
+      if (this.hasThread(nativeId)) {
+        const page = storedHistory(this.historyDb, nativeId, { limit, before });
+        if (page) return page;
+      }
+      if (this.desktop.isStarting(nativeId)) return { events: [], hasMore: false, stable: true };
+      throw new LocalizedError(m('error.codexNoTranscript'));
+    }
     const st = statSync(path);
     // Line numbers must stay stable, so read from the start; very large files keep only the newest part.
     const start = Math.max(0, st.size - MAX_FILE_BYTES);

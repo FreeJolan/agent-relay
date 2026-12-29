@@ -135,6 +135,7 @@ export interface CreateResult {
   ok: boolean;
   sessionId?: string;
   error?: Text;
+  uncertain?: boolean;
 }
 
 export async function createOrcaSession(workspaceId: string, agent: string, prompt: string, model?: string, effort?: string): Promise<CreateResult> {

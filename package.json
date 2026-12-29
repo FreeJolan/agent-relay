@@ -14,6 +14,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
     "relay:deploy": "npm run deploy -w @agent-relay/relay",
+    "codex": "apps/daemon/scripts/codex-desktop.sh",
     "agent-relay": "NODE_NO_WARNINGS=1 node --import tsx apps/daemon/src/cli.ts",
     "lint": "expo lint"
   },

@@ -83,6 +83,22 @@ function fakeOrca(ps: unknown, failSetRead?: OrcaRuntimeError) {
 }
 
 describe('read state', () => {
+  it('keeps desktop receipts after Codex quits and still detects later offline activity', () => {
+    const file = join(dir, 'desktop-quit.json');
+    let now = 1_000;
+    const state = new ReadState(fakeOrca({}).runtime, file, () => now, awake, noAg);
+    now = 2_000;
+    const interrupted = session('codex:interrupted', 1_500);
+    const marked = session('codex:marked', 800);
+    state.codex = { unread: (id) => id === 'marked', markRead: async () => { throw Error('unexpected write'); } };
+    state.apply([interrupted, marked]);
+    state.flush();
+    const offline = new ReadState(fakeOrca({}).runtime, file, () => now, awake, noAg);
+    expect(offline.isUnread(interrupted)).toBe(false);
+    expect(offline.isUnread(marked)).toBe(true);
+    expect(offline.isUnread({ ...interrupted, lastActivityAt: 2_100 })).toBe(true);
+  });
+
   it('counts sessions from before the first run as read, newer activity as unread', () => {
     let now = 1_000;
     const state = new ReadState(fakeOrca({}).runtime, join(dir, 'a.json'), () => now, awake, noAg);

@@ -2,6 +2,7 @@ import type { PendingInteraction, PendingQuestionItem, Session } from '@agent-re
 import { Check, ClipboardList, MessageCircleQuestionMark, ShieldCheck } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { agentName } from '../format';
 import { haptic } from '../haptics';
 import { useT } from '../i18n';
 import { useRelay } from '../relay/RelayProvider';
@@ -56,7 +57,7 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const agent = session.source === 'antigravity' ? 'Antigravity' : session.agent === 'claude' ? 'Claude' : session.agent;
+  const agent = agentName(session);
 
   const run = async (request: Parameters<typeof act>[0]) => {
     haptic.select();
@@ -144,13 +145,17 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
   }
 
   const plan = pending.kind === 'plan';
+  const endsTurn = pending.kind === 'permission' && pending.endsTurnOnDeny;
+  const negative = endsTurn
+    ? tr(rejecting ? 'pending.confirmStop' : 'pending.stopTurn')
+    : rejecting ? tr('pending.confirmReject') : plan ? tr('pending.keepPlanning') : tr('pending.deny');
   const Icon = plan ? ClipboardList : ShieldCheck;
   return (
     <View style={[styles.card, { backgroundColor: t.card, borderColor: t.line }]}>
       <View style={styles.head}>
         <Icon size={17} color={t.attention} />
         <Text style={[type.small, { flex: 1, color: t.attention, fontWeight: '600' }]}>
-          {plan ? tr('pending.planTitle') : tr('pending.toolTitle', { tool: pending.toolName })}
+          {plan ? tr('pending.planTitle') : session.source === 'codex' ? tr('pending.codexCommand') : tr('pending.toolTitle', { tool: pending.toolName })}
         </Text>
       </View>
       <ScrollView style={[styles.body, { maxHeight: height * (rejecting ? 0.22 : 0.4), backgroundColor: t.bg, borderColor: t.line }]} nestedScrollEnabled>
@@ -162,7 +167,7 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
           </Text>
         )}
       </ScrollView>
-      {rejecting ? (
+      {rejecting && session.source !== 'codex' ? (
         <TextInput
           value={reason}
           onChangeText={setReason}
@@ -176,7 +181,7 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
       {error ? <Text style={[type.small, { color: t.bad }]}>{error}</Text> : null}
       <View style={styles.actions}>
         <Button
-          title={rejecting ? tr('pending.confirmReject') : plan ? tr('pending.keepPlanning') : tr('pending.deny')}
+          title={negative}
           kind={rejecting ? 'destructive' : 'secondary'}
           busy={busy && rejecting}
           disabled={busy}
@@ -186,7 +191,7 @@ export function PendingCard({ session, pending }: { session: Session; pending: P
           }}
         />
         <Button
-          title={plan ? tr('pending.approvePlan') : tr('pending.allow')}
+          title={plan ? tr('pending.approvePlan') : tr(session.source === 'codex' ? 'pending.allowOnce' : 'pending.allow')}
           style={{ flex: 1 }}
           busy={busy && !rejecting}
           disabled={busy}
