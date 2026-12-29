@@ -31,13 +31,30 @@ The Antigravity desktop app must be running for sending, stopping and new tasks;
 - **Images** you uploaded and screenshots its steps took show in the conversation, like Claude's; so do the model's reasoning and which model answered.
 - **Read and unread:** Antigravity's own state, so the phone and the desktop agree. The app keeps it per conversation in `~/.gemini/antigravity/annotations/<id>.pbtxt` (`last_user_view_time`, set whenever the conversation is on screen; `marked_as_unread`; `archived`), and the daemon applies the app's rule: unread when marked unread, or changed (in whole seconds) after it was last viewed. Archived conversations, ones still finishing background work (`not_fully_idle` in the summaries database) and proactive suggestions nobody acted on don't count. The phone changes it the way the desktop does, through the app's `UpdateConversationAnnotations`: a conversation open on the phone is recorded as viewed (up to what the phone was sent, and when it leaves the conversation or goes to the background), opening one marked unread marks it read, and marking read or unread does what the app's menu does. While Antigravity is closed, these changes wait in `~/.agent-relay/read-state.json` and are handed over once it runs, unless the conversation's marks changed in the app since.
 
-## Codex desktop (read-only)
+## Codex desktop
 
-The 40 most recently updated threads from `~/.codex/session_index.jsonl`, with their history from the rollout files in `~/.codex/sessions/` (including images pasted into a thread), the status from the last `task_started` / `task_complete`, and changes for the thread's folder when it is a git repository.
+To continue a conversation from your phone, quit ChatGPT or Codex on the Mac, then run this from the repository root.
 
-Codex has no read state of its own, so the daemon keeps one in `~/.agent-relay/read-state.json`: a thread is unread when it changed after a phone last opened it (or was marked unread). Threads from before the first run count as read.
+```sh
+npm run codex
+```
 
-Posting into a Codex thread would be possible: `codex queue --thread <id> --message <text>` puts a message on the thread's queue, and whichever app server next loads the thread runs it. It is not built because a turn run while the desktop app is closed would run headless with the thread's own permissions.
+Open the Codex workspace in the app. Run `npm run agent-relay -- doctor` to check for **desktop connected**. If you updated an existing checkout, run `npm install` and `npm run agent-relay -- install` once to load the updated daemon. Use a phone build with Codex controls.
+
+The launcher looks for `/Applications/ChatGPT.app` first, then `/Applications/Codex.app`. To choose a bundle, run `npm run codex -- /Applications/Codex.app`. The launcher uses the app’s bundled CLI for this run only. It leaves your Codex settings and shell profile untouched. Launch this way each time you want phone controls.
+
+### What you can do
+
+- Continue a thread with text or images. During a run, queue the next message, steer the current turn, or stop it. [See a queued message on Android](images/codex-phone.png) (test conversation in Chinese).
+- Start a task in a local project or recent folder listed by Codex. Choose a model and reasoning effort, rename the thread, or compact its context.
+- Answer questions and approve or decline a displayed command once. Secret inputs, requests for extra permissions and desktop-only confirmations stay on the Mac.
+- Read a thread on either device to clear its unread mark. Codex checks the receipt version so an older mark cannot clear a newer reply.
+
+The app and daemon connect to the same [Codex app-server](https://developers.openai.com/codex/app-server/) through a Unix socket in `~/.codex/agent-relay/`. The directory is private to your macOS account. The launcher opens no network port. Tasks use the desktop’s existing permissions. If you set `CODEX_HOME`, the daemon and launcher need the same directory.
+
+### Read-only access
+
+With the desktop closed or opened normally, the phone can still browse up to 40 recent local threads, including images and git changes. The daemon reads the rollout files under `~/.codex/sessions/` and falls back to Codex’s local history database for retired files. It keeps read marks locally when desktop receipts are unavailable. It never starts a background Codex turn while the app is closed.
 
 ## Hooks
 

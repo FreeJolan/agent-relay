@@ -12,8 +12,8 @@
  *   marked unread marks it read, as there), so its dot goes on the desktop too; marking it read or
  *   unread does what the app's own menu does. While the app is closed, these changes wait here
  *   until it runs again.
- * - Codex has no read state of its own: a read mark per session kept here; a session is unread
- *   when its activity is newer than the mark. Sessions from before the first run count as read.
+ * - Codex: use the app-server's read receipts. On older versions or without the bridge,
+ *   keep the phone's own marks here. Sessions from before the first run count as read.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -33,6 +33,7 @@ import {
   type AntigravityMark,
   type AntigravityMarks,
 } from './antigravity-read';
+import type { CodexDesktop } from './codex-desktop';
 import { homeDir } from './config';
 import { OrcaRuntime, OrcaRuntimeError } from './orca-runtime';
 
@@ -49,7 +50,7 @@ interface LocalMarks {
   baseline: number;
   /** Session id → read up to (ms). */
   read: Record<string, number>;
-  /** Marked unread by hand, until read again. */
+  /** Explicit unread marks, including the desktop's last known unread receipts. */
   unread: Record<string, true>;
   /**
    * Antigravity: changes made while the app was closed (session id → the changes merged, and when
@@ -69,8 +70,6 @@ export interface AntigravityReadSource {
   mark: (conversationIds: string[], change: AnnotationChange) => Promise<void>;
 }
 
-/** Sources that keep their own read state (the rest are tracked in `LocalMarks.read`). */
-const OWN_STATE = new Set<Session['source']>(['orca', 'antigravity']);
 const AG_PREFIX = 'antigravity:';
 
 interface PsAgent {
@@ -177,6 +176,7 @@ export class ReadStateError extends Error {
 }
 
 export class ReadState {
+  codex?: Pick<CodexDesktop, 'unread' | 'markRead'>;
   private local: LocalMarks;
   /** By Orca session id and by pane key. */
   private orca = new Map<string, OrcaPaneActivity>();
@@ -201,7 +201,13 @@ export class ReadState {
   apply(sessions: Session[], viewing: ReadonlySet<string> = new Set()): Session[] {
     const ag = this.antigravityMarks();
     return sessions.map((session) => {
-      if (viewing.has(session.id) && !OWN_STATE.has(session.source) && this.isUnread(session)) {
+      // Keep the offline fallback in step with Codex even when a receipt changed on the Mac
+      // or an interrupted turn never produced a reply to mark read.
+      const desktop = this.codexUnread(session);
+      if (desktop === true && !this.local.unread[session.id]) {
+        this.local.unread[session.id] = true;
+        this.scheduleSave();
+      } else if (session.source === 'codex' && (desktop === false || (desktop === undefined && viewing.has(session.id))) && this.locallyUnread(session)) {
         this.local.read[session.id] = Math.max(this.now(), session.lastActivityAt);
         delete this.local.unread[session.id];
         this.scheduleSave();
@@ -218,6 +224,10 @@ export class ReadState {
     return this.unreadOf(session, session.source === 'antigravity' ? this.antigravityMarks() : undefined);
   }
 
+  private codexUnread(session: Session): boolean | undefined {
+    return session.source === 'codex' ? this.codex?.unread(session.id.slice('codex:'.length)) : undefined;
+  }
+
   /** `ag`: Antigravity's marks (read once for a whole list). */
   private unreadOf(session: Session, ag: AntigravityMarks | undefined): boolean {
     if (session.source === 'orca') return this.orcaPane(session)?.unread ?? false;
@@ -227,6 +237,10 @@ export class ReadState {
       const id = session.id.slice(AG_PREFIX.length);
       return antigravityUnread(session.lastActivityAt, this.antigravityMark(session.id, ag), ag.busy.has(id));
     }
+    return this.codexUnread(session) ?? this.locallyUnread(session);
+  }
+
+  private locallyUnread(session: Session): boolean {
     if (this.local.unread[session.id]) return true;
     return session.lastActivityAt > Math.max(this.local.baseline, this.local.read[session.id] ?? 0);
   }
@@ -320,7 +334,7 @@ export class ReadState {
     return this.changeAntigravity(session.id, { viewedAt: at });
   }
 
-  /** Marks one session read (`read`) or unread, in Orca or Antigravity too for theirs. */
+  /** Mark the session in its desktop app when available. */
   async mark(session: Session, read: boolean): Promise<void> {
     if (session.source === 'antigravity') return this.changeAntigravity(session.id, read ? { viewedAt: this.now(), markedUnread: false } : { markedUnread: true });
     if (session.source === 'orca') {
@@ -339,6 +353,7 @@ export class ReadState {
       pane.unread = !read;
       return;
     }
+    if (this.codexUnread(session) !== undefined) await this.codex?.markRead(session.id.slice('codex:'.length), read);
     if (read) {
       this.local.read[session.id] = Math.max(this.now(), session.lastActivityAt);
       delete this.local.unread[session.id];

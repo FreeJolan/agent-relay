@@ -1,6 +1,6 @@
 # Agent Relay
 
-Watch and drive the coding agents running on your Mac from your phone. See every session live with what's unread (in step with the Orca and Antigravity desktop apps), send messages and images, pick the model, answer the agents' questions and approve their plans, start new tasks, stop a run, and review what changed, all end-to-end encrypted through a relay you host yourself.
+Follow your Mac’s coding sessions from your phone. Send text and images, answer questions, approve commands, start or stop tasks, and review changes. Messages are end-to-end encrypted through a relay you host yourself.
 
 Supported agents:
 
@@ -8,7 +8,9 @@ Supported agents:
 | --- | --- | --- | --- | --- |
 | Claude Code in [Orca](https://github.com/stablyai/orca) chats | ✓ shown like Orca's desktop chat: tool calls, diffs, reasoning, images | ✓ with images; model, effort, plan mode, slash commands, /compact, rename | ✓ with a model | ✓ |
 | [Antigravity](https://antigravity.google) desktop | ✓ with reasoning, images and artifacts | ✓ with images; model and thinking level | ✓ with a model | ✓ |
-| Codex desktop | ✓ read-only, with images | | | |
+| [Codex desktop](docs/agents.md#codex-desktop) | ✓ history, images, unread state | ✓ text, images, queue, steer, questions, one-time command approvals, model, effort, compact, rename | ✓ in a local project | ✓ |
+
+**To control Codex**, quit the desktop app and run `npm run codex` from this checkout. Open Codex normally for read-only access. [Setup and limitations](docs/agents.md#codex-desktop)
 
 The app is in English and Chinese (it follows the phone's language; you can switch in Settings).
 

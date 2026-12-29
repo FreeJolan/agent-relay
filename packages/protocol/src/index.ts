@@ -44,14 +44,13 @@ export interface Session {
   summary?: string;
   /** Set when the source cannot return history for this session (no detail view). */
   noHistory?: true;
-  /** The phone can send messages to this session (Orca chats, Antigravity). */
+  /** The phone can send messages to this session. */
   canSend?: true;
   /** Something the agent is waiting on that the phone can answer. Overrides `status`. */
   pending?: PendingInteraction;
   /**
-   * The agent did something nobody has looked at yet. Orca chats and Antigravity conversations: the
-   * app's own unread state (reading on the desktop or the phone clears it for both). Codex: since a
-   * phone last opened it.
+   * The agent did something nobody has looked at yet. Use the desktop's own read state
+   * where available, otherwise the phone's last read mark.
    */
   unread?: true;
 }
@@ -82,8 +81,8 @@ export type PendingInteraction =
     }
   /** Claude ExitPlanMode: approve or reject a plan. */
   | { id: string; kind: 'plan'; createdAt: number; plan: string }
-  /** Any other Claude tool permission prompt. */
-  | { id: string; kind: 'permission'; createdAt: number; toolName: string; summary: string };
+  /** A tool permission request. Some Codex commands can only be refused by cancelling the turn. */
+  | { id: string; kind: 'permission'; createdAt: number; toolName: string; summary: string; endsTurnOnDeny?: true };
 
 export type SessionEventKind =
   | 'user_msg'
@@ -172,16 +171,26 @@ export interface EventImage {
 /** What `read_image` asks for: an image of an event, or an image file a reply links to (Markdown `![](path)`). */
 export type ImageRef = { id: string } | { path: string };
 
+export interface Workspace {
+  id: string;
+  name: string;
+  repo?: string;
+  branch?: string;
+  path: string;
+  lastActivityAt: number;
+}
+
 /** Where the phone can start a new task. */
 export interface LaunchTargets {
   orca?: {
     agents: { id: string; name: string; default?: true }[];
     /** Recent, non-archived Orca workspaces (git worktrees and folders). */
-    workspaces: { id: string; name: string; repo?: string; branch?: string; path: string; lastActivityAt: number }[];
+    workspaces: Workspace[];
     /** Models a new task can use, by agent id (only agents whose models Orca can list). */
     models?: Record<string, ModelOption[]>;
   };
   antigravity?: { available: boolean; models?: ModelOption[] };
+  codex?: { workspaces: Workspace[]; models?: ModelOption[] };
 }
 
 /** A model an agent can use, with the reasoning levels it offers. */
@@ -322,7 +331,7 @@ export type PhoneRequest =
   /**
    * Send a user message. `clientMsgId` makes retries safe: the Mac answers a
    * repeated id with the first result instead of sending again.
-   * mode 'now' steers a running Orca turn instead of queueing behind it.
+   * mode 'now' steers a running Orca or Codex turn instead of queueing behind it.
    */
   | {
       type: 'send_message';
@@ -344,7 +353,7 @@ export type PhoneRequest =
       type: 'create_session';
       reqId: string;
       clientMsgId: string;
-      target: { source: 'orca'; workspaceId: string; agent: string } | { source: 'antigravity' };
+      target: { source: 'orca'; workspaceId: string; agent: string } | { source: 'antigravity' } | { source: 'codex'; workspaceId: string };
       prompt: string;
       /** A `ModelOption.id` from the targets, and one of its efforts. */
       model?: string;

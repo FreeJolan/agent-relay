@@ -9,7 +9,7 @@
  *   written live while a turn runs.
  */
 import { open, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -255,6 +255,10 @@ export class AntigravityAdapter implements Adapter {
     return join(this.root, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
   }
 
+  configured(): boolean {
+    return Boolean(statSync(this.root, { throwIfNoEntry: false }));
+  }
+
   async available(): Promise<boolean> {
     return existsSync(this.dbPath);
   }
@@ -273,6 +277,7 @@ export class AntigravityAdapter implements Adapter {
   }
 
   async listSessions(): Promise<Session[]> {
+    if (!this.configured()) return [];
     const db = new DatabaseSync(summaryDbUri(this.dbPath), { readOnly: true });
     let rows: SummaryRow[];
     try {

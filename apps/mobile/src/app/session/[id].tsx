@@ -274,6 +274,9 @@ export default function SessionScreen() {
           </OutgoingActionsContext.Provider>
         </TranscriptContext.Provider>
         {session?.pending ? <PendingCard key={session.pending.id} session={session} pending={session.pending} /> : null}
+        {session && !session.pending && session.status === 'waiting_desktop' && session.source === 'codex' ? (
+          <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.codexWaiting')}</Text>
+        ) : null}
         {session && !session.pending && session.status === 'waiting_answer' ? (
           <Text style={[type.small, styles.desktopOnly, { color: t.warn, backgroundColor: t.warnSoft }]}>{tr('session.desktopOnly')}</Text>
         ) : null}

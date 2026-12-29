@@ -193,6 +193,7 @@ export class RelayService {
   private readonly orcaRuntime = new OrcaRuntime();
   private readonly readState = new ReadState(this.orcaRuntime);
   private readStateRun: Promise<void> | undefined;
+  private readonly codex?: CodexAdapter['desktop'];
   /** Images phones uploaded for their next message. */
   private readonly uploads = new UploadStore();
   /** The model the phone picked per Antigravity conversation (used for its next messages). */
@@ -210,6 +211,9 @@ export class RelayService {
     private readonly devices = new DeviceStore(),
   ) {
     this.redis = new Upstash(config.upstash);
+    this.codex = registry.adapter<CodexAdapter>('codex')?.desktop;
+    this.codex?.attach(this.pending);
+    this.readState.codex = this.codex;
     this.hooks = new HooksServer(this.pending, this.log, config.antigravityHold ?? 'away');
     // A question appearing or being answered changes what the phone shows.
     this.pending.onChange(() => this.publishSessions(this.baseSessions, this.errors));
@@ -282,6 +286,7 @@ export class RelayService {
   }
 
   stop(): void {
+    this.codex?.rpc.close();
     this.readState.flush();
     this.subscription?.stop();
     this.releaseAwake?.();
@@ -502,9 +507,11 @@ export class RelayService {
       case 'send_message':
         await this.handleSend(deviceId, request);
         break;
-      case 'list_targets':
-        this.send(deviceId, { type: 'targets', reqId: request.reqId, targets: await listTargets(Boolean(request.refresh)) });
+      case 'list_targets': {
+        const [targets, codex] = await Promise.all([listTargets(Boolean(request.refresh)), this.codex?.targets().catch(() => undefined)]);
+        this.send(deviceId, { type: 'targets', reqId: request.reqId, targets: { ...targets, codex } });
         break;
+      }
       case 'create_session':
         await this.handleCreate(deviceId, request);
         break;
@@ -585,7 +592,12 @@ export class RelayService {
     const startedAt = Date.now();
     if (!result) {
       const nativeId = session.id.slice(session.id.indexOf(':') + 1);
-      const sending = session.source === 'orca' ? this.sendOrca(nativeId, text, images, request.mode === 'now') : this.sendAntigravity(session.id, nativeId, text, images);
+      let sending: Promise<SendResult>;
+      if (session.source === 'orca') sending = this.sendOrca(nativeId, text, images, request.mode === 'now');
+      else if (session.source === 'codex') {
+        if (!this.codex) return reply({ ok: false, error: m('error.codexOffline') });
+        sending = this.codex.send(nativeId, text, images, request.mode === 'now');
+      } else sending = this.sendAntigravity(session.id, nativeId, text, images);
       result = sending;
       this.sent.set(key, sending);
       if (this.sent.size > 500) this.sent.delete(this.sent.keys().next().value!);
@@ -631,23 +643,27 @@ export class RelayService {
     const repeated = Boolean(pending);
     if (!pending) {
       const target = request.target;
-      pending =
-        target?.source === 'orca'
-          ? createOrcaSession(String(target.workspaceId), String(target.agent), prompt, optionalString(request.model), optionalString(request.effort))
-          : target?.source === 'antigravity'
-            ? createAntigravitySession(prompt, optionalString(request.model), optionalString(request.effort))
-            : Promise.resolve({ ok: false, error: m('error.unknownTarget') });
+      const model = optionalString(request.model);
+      const effort = optionalString(request.effort);
+      if (target?.source === 'orca') pending = createOrcaSession(String(target.workspaceId), String(target.agent), prompt, model, effort);
+      else if (target?.source === 'antigravity') pending = createAntigravitySession(prompt, model, effort);
+      else if (target?.source === 'codex' && this.codex) pending = this.codex.create(target.workspaceId, prompt, model, effort);
+      else pending = Promise.resolve({ ok: false, error: m('error.unknownTarget') });
       this.creates.set(key, pending);
       if (this.creates.size > 100) this.creates.delete(this.creates.keys().next().value!);
     }
     const result = await pending;
     if (!repeated) {
+      // Let the phone correct a rejected Codex workspace or model and retry with the same id.
+      // If delivery was ambiguous, replay only the acknowledgement.
+      if (request.target?.source === 'codex' && !result.ok && !result.uncertain && this.creates.get(key) === pending) this.creates.delete(key);
       const error = result.error ? render('en', result.error) : undefined;
       audit({ deviceId, action: 'create_session', target: request.target, chars: prompt.length, preview: prompt.slice(0, 200), ok: result.ok, sessionId: result.sessionId, error });
       this.log('session_created', { deviceId, ok: result.ok, sessionId: result.sessionId, error });
       if (result.ok) {
         // Make the new session show up on the phone right away.
-        setTimeout(() => void this.refreshSessions(true).catch(() => {}), 1_500);
+        if (result.sessionId?.startsWith('codex:')) this.hurry(result.sessionId);
+        else setTimeout(() => void this.refreshSessions(true).catch(() => {}), 1_500);
       }
     }
     reply(result);
@@ -662,6 +678,8 @@ export class RelayService {
     if (session.source === 'antigravity') {
       // A real cancel, the same RPC as the stop button in the app.
       result = await stopAntigravity(session.id.slice('antigravity:'.length));
+    } else if (session.source === 'codex' && session.canSend && this.codex) {
+      result = await this.codex.stop(session.id.slice('codex:'.length));
     } else if (session.source === 'orca' && session.canSend) {
       const nativeId = session.id.slice('orca:'.length);
       // Orca's own Stop (an interrupt) when its RPC is reachable; otherwise a "stop now" message.
@@ -863,6 +881,7 @@ export class RelayService {
     const session = this.sessions.get(sessionId);
     if (!session?.canSend) return {};
     const nativeId = session.id.slice(session.id.indexOf(':') + 1);
+    if (session.source === 'codex') return this.codex?.options(nativeId) ?? {};
     if (session.source === 'orca') {
       let options: OrcaSessionOptions;
       try {
@@ -930,6 +949,8 @@ export class RelayService {
         if (request.key === 'plan') await this.orcaRuntime.setOption(nativeId, 'interactionMode', value === 'true' ? 'plan' : 'default');
         else if (request.key === 'model' || request.key === 'effort') await this.orcaRuntime.setOption(nativeId, request.key, value);
         else return fail(m('error.optionUnsupported'));
+      } else if (session.source === 'codex' && this.codex && (request.key === 'model' || request.key === 'effort')) {
+        await this.codex.setOption(nativeId, request.key, value);
       } else if (session.source === 'antigravity' && (request.key === 'model' || request.key === 'effort')) {
         const current = this.antigravityChoice.get(session.id) ?? (await this.optionsFor(session.id));
         const model = request.key === 'model' ? value : current.model;
@@ -938,7 +959,7 @@ export class RelayService {
         this.antigravityChoice.set(session.id, { model, ...(effort ? { effort } : {}) });
       } else return fail(m('error.optionUnsupported'));
     } catch (err) {
-      return fail(err instanceof Error ? err.message.slice(0, 300) : String(err));
+      return fail(errorText(this.localeOf(deviceId), err).slice(0, 300));
     }
     audit({ deviceId, action: 'set_session_option', sessionId: session.id, key: request.key, value });
     await this.handleOptions(deviceId, request.reqId, session.id);
@@ -959,17 +980,20 @@ export class RelayService {
     const reply = (ok: boolean, error?: Text) =>
       this.send(deviceId, { type: 'action_result', reqId: request.reqId, ok, ...(error ? { error: render(this.localeOf(deviceId), error) } : {}) });
     const session = this.sessions.get(request.sessionId);
-    if (!session?.canSend || session.source !== 'orca') return reply(false, m('error.optionUnsupported'));
-    const nativeId = session.id.slice('orca:'.length);
+    if (!session?.canSend) return reply(false, m('error.optionUnsupported'));
+    const runtime = session.source === 'orca' ? this.orcaRuntime : session.source === 'codex' ? this.codex : undefined;
+    if (!runtime) return reply(false, m('error.optionUnsupported'));
+    const nativeId = session.id.slice(session.source.length + 1);
     try {
-      if (request.type === 'compact_session') await this.orcaRuntime.compact(nativeId);
+      if (request.type === 'compact_session') await runtime.compact(nativeId);
       else {
         const name = typeof request.name === 'string' ? request.name.trim().slice(0, 200) : '';
         if (!name) return reply(false, m('error.optionUnsupported'));
-        await this.orcaRuntime.rename(nativeId, name);
+        await runtime.rename(nativeId, name);
         void this.refreshSessions(true).catch(() => {});
       }
     } catch (err) {
+      if (session.source === 'codex') return reply(false, errorText(this.localeOf(deviceId), err).slice(0, 300));
       return reply(false, m('error.orcaRuntime', { detail: err instanceof Error ? err.message.slice(0, 200) : String(err) }));
     }
     audit({ deviceId, action: request.type, sessionId: session.id });
@@ -984,6 +1008,7 @@ export class RelayService {
     try {
       await this.readState.mark(session, request.read === true);
     } catch (err) {
+      if (session.source === 'codex') return reply(false, errorText(this.localeOf(deviceId), err).slice(0, 300));
       if (err instanceof ReadStateError && err.reason === 'needs_desktop') return reply(false, m('error.unreadNeedsDesktop'));
       const detail = err instanceof Error ? err.message.slice(0, 200) : String(err);
       return reply(false, session.source === 'antigravity' ? m('error.agMarkFailed', { detail }) : m('error.orcaRuntime', { detail }));
@@ -1015,7 +1040,13 @@ export class RelayService {
     for (const id of this.viewing()) {
       const session = this.sessions.get(id);
       try {
-        if (session?.source === 'orca' && this.readState.isUnread(session)) {
+        if (session?.source === 'codex') {
+          // A list refresh can get ahead of a throttled history push.
+          const signal = this.historySignal(session.id);
+          const seen = [...this.phones.values()].some((p) => p.watching === id && p.watchedSignal === signal && this.isOnline(p));
+          if (!seen) continue;
+        }
+        if ((session?.source === 'orca' || session?.source === 'codex') && this.readState.isUnread(session)) {
           await this.readState.mark(session, true);
           marked = true;
         } else if (session?.source === 'antigravity' && this.readState.unseen(session)) {
@@ -1086,8 +1117,9 @@ export class RelayService {
     } else {
       if (entry.item.kind === 'question') return reply(false, m('error.isAQuestion'));
       const message = typeof request.message === 'string' ? request.message.slice(0, 2_000) : undefined;
-      this.pending.resolve(entry.item.id, { kind: 'decide', allow: Boolean(request.allow), ...(message ? { message } : {}) });
-      audit({ deviceId, action: 'decide', sessionId: entry.sessionId, kind: entry.item.kind, allow: Boolean(request.allow) });
+      const allow = request.allow === true;
+      this.pending.resolve(entry.item.id, { kind: 'decide', allow, ...(message ? { message } : {}) });
+      audit({ deviceId, action: 'decide', sessionId: entry.sessionId, kind: entry.item.kind, allow });
     }
     this.log('interaction_resolved_by_phone', { deviceId, sessionId: entry.sessionId, kind: entry.item.kind });
     reply(true);
@@ -1315,13 +1347,17 @@ export class RelayService {
     return pushed;
   }
 
+  private historySignal(id: string): string {
+    return `${this.sessions.get(id)?.lastActivityAt ?? ''}|${this.registry.historyToken(id) ?? ''}`;
+  }
+
   private async readAndPush(deviceId: string, phone: PhoneState, force: boolean, quick: boolean): Promise<boolean> {
     const sessionId = phone.watching;
     if (!sessionId) return false;
     const session = this.sessions.get(sessionId);
     if (session?.noHistory) return false;
     const now = Date.now();
-    const signal = `${session?.lastActivityAt ?? ''}|${this.registry.historyToken(sessionId) ?? ''}`;
+    const signal = this.historySignal(sessionId);
     const stale = session?.status === 'running' && now - (phone.watchedReadAt ?? 0) > WATCH_FALLBACK_MS;
     if (!force && signal === phone.watchedSignal && !stale) return false;
     if (!force && !quick && now - (phone.watchedReadAt ?? 0) < WATCH_MIN_INTERVAL_MS) return false;

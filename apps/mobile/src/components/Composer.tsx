@@ -19,6 +19,7 @@ import {
 import { forwardRef, useImperativeHandle, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
+import { agentName } from '../format';
 import { haptic } from '../haptics';
 import { useT } from '../i18n';
 import type { Draft } from '../relay/outbox';
@@ -88,13 +89,13 @@ export const Composer = forwardRef<
   );
 
   const running = session.status === 'running';
-  const canSteer = session.source === 'orca' && busy;
-  const canStop = running && (session.source === 'orca' || session.source === 'antigravity');
-  // Antigravity always stops for real; Orca does when its RPC answers (options loaded).
-  const hardStop = session.source === 'antigravity' || Boolean(options && Object.keys(options).length);
+  const canSteer = session.source === 'orca' ? busy : session.source === 'codex' && running;
+  const canStop = running || (session.source === 'codex' && (session.status === 'waiting_desktop' || Boolean(session.pending)));
+  // Orca can fall back to a steering message if its local RPC is unavailable.
+  const hardStop = session.source !== 'orca' || Boolean(options && Object.keys(options).length);
   const online = connection.status === 'online';
   const trimmed = text.trim();
-  const agent = session.source === 'antigravity' ? 'Antigravity' : session.agent === 'claude' ? 'Claude' : session.agent;
+  const agent = agentName(session);
   const model = options?.models?.find((m) => m.id === options.model);
   // Orca lists efforts on the alias ("Opus") rather than on the full id ("Opus 5.5"): borrow the
   // alias's when the model itself lists none.
@@ -149,7 +150,7 @@ export const Composer = forwardRef<
       setStopping(false);
       if (result.ok) {
         // 'idle': the turn had ended already.
-        const cut = result.detail === 'interrupted' || result.detail === 'idle' || session.source === 'antigravity';
+        const cut = result.detail === 'interrupted' || result.detail === 'idle' || session.source !== 'orca';
         // Cut off at once: show it stopped now rather than when the Mac's list next says so.
         if (cut) store.setLocal(session.id, { status: 'idle' }, 15_000);
         toast(cut ? tr('composer.stopped') : tr('composer.stopRequested'));
