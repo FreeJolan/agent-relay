@@ -2,6 +2,12 @@
 
 What changed in each release of the app and the Mac daemon (they share one version). The app shows these notes before you update and under Settings → Updates → Changelog. 中文：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md).
 
+## 0.10.2 — 2026-12-30
+
+- **Codex browser control works again when you launch the app through Agent Relay.** For tasks that need the browser, start the conversation on your Mac and continue it from your phone.
+- Antigravity now opens history from both the desktop app and the CLI. Conversations with no messages open empty without an error.
+- Update the Mac daemon for both fixes. To use phone controls, quit ChatGPT or Codex completely and run `npm run codex` in the Agent Relay folder.
+
 ## 0.10.1 — 2026-12-29
 
 - **Android picks the faster download when you tap Update.** The app requests the same small part of the APK from the main site and its mirror, then keeps the first valid result. If the connection stalls, the other server can pick up where it stopped.

@@ -1,17 +1,17 @@
 /**
- * Antigravity adapter: desktop conversations, read from local data only.
+ * Antigravity adapter: desktop and CLI conversations, read from local data only.
  *
  * - Session list: `~/.gemini/antigravity/conversation_summaries.db` (SQLite), opened read-only.
  *   While Antigravity has it open in WAL mode, recent rows live only in the `-wal` file, so it is
  *   read as a normal reader (WAL readers never block the writer); otherwise immutable, so a read
  *   never takes a lock Antigravity would wait on.
- * - History: `brain/<id>/.system_generated/logs/transcript.jsonl`, one step per line,
- *   written live while a turn runs.
+ * - History: `brain/<id>/.system_generated/logs/transcript.jsonl` under the app's own data
+ *   directory. The desktop app and CLI share the index but write separate transcripts.
  */
 import { open, stat } from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { EventImage, ImageRef, Session, SessionEvent, SessionStatus } from '@agent-relay/protocol';
 import { fileImageSize, sizeFields } from '../image-size';
@@ -26,6 +26,8 @@ export interface SummaryRow {
   last_modified_time: string;
   workspace_uris: string;
   status: string;
+  app_data_dir?: string | null;
+  step_count?: number | null;
 }
 
 /** One line of transcript.jsonl (fields we use). */
@@ -93,7 +95,7 @@ const oneLine = (text: string, max = 120) => {
   const line = text.split('\n').find((l) => l.trim())?.trim() ?? '';
   return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 };
-const shortPath = (path: string) => path.replace(/^\/Users\/[^/]+/, '~').replace(/^~\/\.gemini\/antigravity\/brain\/[0-9a-f-]{36}\//, '');
+const shortPath = (path: string) => path.replace(/^\/Users\/[^/]+/, '~').replace(/^~\/\.gemini\/antigravity(?:-cli)?\/brain\/[0-9a-f-]{36}\//, '');
 
 /** Tool arguments with their JSON-encoded values decoded. */
 function parsedArgs(rawArgs: object): Record<string, unknown> {
@@ -244,6 +246,8 @@ export const summaryDbUri = readOnlyDbUri;
 export class AntigravityAdapter implements Adapter {
   readonly source = 'antigravity' as const;
   private readonly summaryCache = new Map<string, { mtimeMs: number; summary: string | undefined }>();
+  private readonly storage = new Map<string, { dir: string; empty: boolean }>();
+  private indexToken?: string;
 
   constructor(private readonly root = join(homedir(), '.gemini', 'antigravity')) {}
 
@@ -252,7 +256,7 @@ export class AntigravityAdapter implements Adapter {
   }
 
   private transcriptPath(conversationId: string) {
-    return join(this.root, 'brain', conversationId, '.system_generated', 'logs', 'transcript.jsonl');
+    return join(this.artifactsDir(conversationId), '.system_generated', 'logs', 'transcript.jsonl');
   }
 
   configured(): boolean {
@@ -273,26 +277,50 @@ export class AntigravityAdapter implements Adapter {
 
   /** Antigravity's own documents for a conversation (task.md, implementation_plan.md, walkthrough.md…). */
   artifactsDir(conversationId: string): string {
-    return join(this.root, 'brain', conversationId);
+    // A phone can reopen a conversation before it has requested the session list.
+    if (!this.storage.has(conversationId) && this.indexToken !== this.changeToken() && existsSync(this.dbPath)) {
+      try {
+        this.loadSummaries();
+      } catch {
+        // Desktop transcripts can still be read if the index is unavailable.
+      }
+    }
+    return this.storage.get(conversationId)?.dir ?? join(this.root, 'brain', conversationId);
   }
 
-  async listSessions(): Promise<Session[]> {
-    if (!this.configured()) return [];
+  private loadSummaries(): SummaryRow[] {
+    const token = this.changeToken();
     const db = new DatabaseSync(summaryDbUri(this.dbPath), { readOnly: true });
-    let rows: SummaryRow[];
     try {
-      rows = db
+      // Older desktop databases don't have the CLI or step count columns.
+      const columns = db.prepare('pragma table_info(conversation_summaries)').all().map((c) => c.name);
+      const fields = ['conversation_id', 'title', 'last_modified_time', 'workspace_uris', 'status'];
+      if (columns.includes('app_data_dir')) fields.push('app_data_dir');
+      if (columns.includes('step_count')) fields.push('step_count');
+      const rows = db
         .prepare(
-          `select conversation_id, title, last_modified_time, workspace_uris, status
+          `select ${fields.join(', ')}
              from conversation_summaries
             where nesting_depth = 0 and killed = 0
             order by last_modified_time desc`,
         )
         .all() as unknown as SummaryRow[];
+      this.storage.clear();
+      for (const row of rows) {
+        // Only the known CLI value selects a sibling directory.
+        const root = row.app_data_dir === 'antigravity-cli' ? join(dirname(this.root), 'antigravity-cli') : this.root;
+        this.storage.set(row.conversation_id, { dir: join(root, 'brain', row.conversation_id), empty: row.step_count === 0 });
+      }
+      this.indexToken = token;
+      return rows;
     } finally {
       db.close();
     }
-    return Promise.all(rows.map(async (row) => this.rowToSession(row)));
+  }
+
+  async listSessions(): Promise<Session[]> {
+    if (!this.configured()) return [];
+    return Promise.all(this.loadSummaries().map((row) => this.rowToSession(row)));
   }
 
   private async rowToSession(row: SummaryRow): Promise<Session> {
@@ -321,19 +349,26 @@ export class AntigravityAdapter implements Adapter {
     } catch {
       return undefined;
     }
-    const cached = this.summaryCache.get(conversationId);
+    const cached = this.summaryCache.get(path);
     if (cached?.mtimeMs === mtimeMs) return cached.summary;
     const steps = parseSteps(await readTailLines(path, 64 * 1024));
     const reply = steps.reverse().find((s) => s.type === 'PLANNER_RESPONSE' && s.content?.trim());
     const summary = clip(reply?.content, MAX_SUMMARY);
-    this.summaryCache.set(conversationId, { mtimeMs, summary });
+    this.summaryCache.set(path, { mtimeMs, summary });
     return summary;
   }
 
   async readSession(nativeId: string, { limit, before }: ReadOptions): Promise<HistoryPage> {
     if (!/^[0-9a-f-]{36}$/i.test(nativeId)) throw new Error(`invalid conversation id: ${nativeId}`);
     // Transcripts are small (steps, not tokens); a page reaches back as far as needed.
-    const lines = await readTailLines(this.transcriptPath(nativeId), before === undefined ? 2 * 1024 * 1024 : 32 * 1024 * 1024);
+    let lines: string[];
+    try {
+      lines = await readTailLines(this.transcriptPath(nativeId), before === undefined ? 2 * 1024 * 1024 : 32 * 1024 * 1024);
+    } catch (error) {
+      // A new conversation has no transcript until its first step is written.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !this.storage.get(nativeId)?.empty) throw error;
+      return { events: [], hasMore: false, stable: true };
+    }
     let steps = parseSteps(lines);
     if (before !== undefined) steps = steps.filter((s) => (s.step_index ?? 0) < before);
     const page = steps.slice(-limit);

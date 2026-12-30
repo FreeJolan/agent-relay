@@ -22,7 +22,8 @@ Messages to agents in Orca terminals are not supported: typing into a terminal w
 
 The Antigravity desktop app must be running for sending, stopping and new tasks; history works either way.
 
-- **Sessions** come from `~/.gemini/antigravity/conversation_summaries.db` (opened read-only); **history** from each conversation's `transcript.jsonl`.
+- **Sessions** from the desktop app and CLI share one index at `~/.gemini/antigravity/conversation_summaries.db`. The daemon opens it read-only.
+- **History** comes from each conversation's `transcript.jsonl`. The index tells the daemon whether to look under `~/.gemini/antigravity/brain/` or `~/.gemini/antigravity-cli/brain/`.
 - **Sending:** `agent-relay hooks install` adds a sidecar (`~/.gemini/config/sidecars/agent-relay/`) that posts phone messages with `agentapi send-message --as-user`, so they are recorded as your own messages. Without the sidecar they arrive as system messages. The model the phone picked (a model and thinking level from the app's own list, e.g. `gemini-4-neon-low`) goes with each message (`--model`). Messages with images are sent through the app's language server (`SendUserCascadeMessage`), which saves them in the conversation like an upload from the desktop.
 - **Questions:** a `PreToolUse` hook for `ask_question` in `~/.gemini/config/hooks.json`. It holds a question for the phone only while nobody has used the Mac for 2 minutes and gives it back to the desktop the moment someone does. Set `"antigravityHold": "always"` in `~/.agent-relay/config.json` to always hold.
 - **New task:** `agentapi new-conversation` through the running app, with an optional model and thinking level.
@@ -51,6 +52,10 @@ The launcher looks for `/Applications/ChatGPT.app` first, then `/Applications/Co
 - Read a thread on either device to clear its unread mark. Codex checks the receipt version so an older mark cannot clear a newer reply.
 
 The app and daemon connect to the same [Codex app-server](https://developers.openai.com/codex/app-server/) through a Unix socket in `~/.codex/agent-relay/`. The directory is private to your macOS account. The launcher opens no network port. Tasks use the desktop’s existing permissions. If you set `CODEX_HOME`, the daemon and launcher need the same directory.
+
+For work that needs the in-app browser, start the conversation in the Codex desktop window, then continue it from the phone. Approve website access on the Mac when prompted. A task started only on the phone may have no browser attached.
+
+`npm run codex` also writes a small CLI wrapper in that private directory. The desktop launches the bundled app-server directly. A separate process forwards the desktop's messages. Browser helpers use the same bundled CLI even when they receive only `CODEX_CLI_PATH`.
 
 ### Read-only access
 
